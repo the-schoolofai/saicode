@@ -6,9 +6,10 @@ Order of evaluation (first match wins):
     2. protected file (deny_read)  -> deny
     3. deny rule                   -> deny
     4. read-only mode              -> deny changes and commands
-    5. allow rule                  -> allow
-    6. reads and listings          -> allow
-    7. everything else             -> ask
+    5. change in .git or .saicode  -> ask, every time
+    6. allow rule                  -> allow
+    7. reads and listings          -> allow
+    8. everything else             -> ask
 
 Rules that block (deny, deny_read) ignore letter case, because ".ENV" and ".env" are
 the same file on macOS and Windows. Rules that allow stay case-sensitive.
@@ -23,6 +24,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path, PurePosixPath
 
+from saicode.core import shell
 from saicode.core.config import Config
 
 
@@ -36,6 +38,7 @@ class Decision(StrEnum):
 class Verdict:
     decision: Decision
     reason: str = ""
+    warning: str = ""  # shown with the question; such a question is asked every time
 
 
 # Action kinds, also used as the "always allow" bucket names.
@@ -62,30 +65,47 @@ def _glob_any_case(pattern: str, value: str) -> bool:
 # Shell syntax that can start another command or write to a file.
 _SHELL_CONTROL = re.compile(r"[;&|<>`\r\n]|\$\(")
 
-_WORD = "A-Za-z0-9_"
+# Folders whose files start programs or loosen rules: a hook or an alias in .git runs with
+# the next git command, and .saicode holds the permissions of the project.
+_CONTROL_DIRS = {".git", ".saicode"}
+_CONTROL_WARNING = (
+    "Git and saicode read this folder. A change here can start programs or loosen rules."
+)
+
+# JavaScript code, not a file name: "process.env" would match the pattern "*.env".
+_NOT_A_FILE = re.compile(r"(?<![\w./\\-])(?:process|import\.meta)\.env(?!\w)")
 
 
-def _literal_tokens(pattern: str) -> list[re.Pattern[str]]:
-    """Plain words of a glob as regexes, e.g. '**/id_rsa*' -> id_rsa, '**/*.pem' -> .pem.
+def _in_control_dir(parts: tuple[str, ...]) -> bool:
+    # Windows ignores dots and spaces at the end, and ":name" opens the same folder.
+    names = {_fold(part).split(":")[0].rstrip(" .") for part in parts}
+    return not names.isdisjoint(_CONTROL_DIRS | {"git~1"})
 
+
+def _name_patterns(pattern: str) -> list[re.Pattern[str]]:
+    """Each file or folder name in a path glob, as a regex to search for in a command.
+
+    '**/id_rsa*' -> id_rsa, '**/*.pem' -> .pem, '**/.docker/config.json' -> both names.
     The regexes are for text that went through _fold.
 
-    A word must stand on its own unless the glob has a wildcard right next to it,
+    A name must stand on its own unless the glob has a wildcard right next to it,
     so '**/*.key' matches 'cat server.key' but not 'python -c "d.keys()"', and
     '**/id_rsa*' still matches 'id_rsa.pub'.
     """
-    pattern = _fold(pattern)
-    tokens: list[re.Pattern[str]] = []
-    for m in re.finditer(r"[^*?/\[\]]+", pattern):
-        word = m.group(0)
-        if len(word) < 3:
+    found: list[re.Pattern[str]] = []
+    for name in _fold(pattern).split("/"):
+        core = name.strip("*?")
+        pieces = re.split(r"(\*|\?|\[[^\]]*\])", core)  # odd positions are wildcards
+        if sum(map(len, pieces[::2])) < 3:
             continue
-        before = pattern[m.start() - 1] if m.start() > 0 else ""
-        after = pattern[m.end()] if m.end() < len(pattern) else ""
-        left = "" if before in ("*", "?") else f"(?<![{_WORD}])"
-        right = "" if after in ("*", "?") else f"(?![{_WORD}])"
-        tokens.append(re.compile(left + re.escape(word) + right))
-    return tokens
+        body = "".join(
+            re.escape(piece) if i % 2 == 0 else r"[^\s'\"]*" if piece == "*" else "."
+            for i, piece in enumerate(pieces)
+        )
+        left = "" if name[0] in "*?" else r"(?<!\w)"
+        right = "" if name[-1] in "*?" else r"(?!\w)"
+        found.append(re.compile(left + body + right))
+    return found
 
 
 class Policy:
@@ -98,6 +118,7 @@ class Policy:
         self.deny_rules: list[str] = list(perms.get("deny", []))
         self.deny_read: list[str] = list(perms.get("deny_read", []))
         self.allow_always: bool = bool(perms.get("allow_always", True))
+        self._protected_names = [_name_patterns(pattern) for pattern in self.deny_read]
         self.sandbox_required: bool = bool(config.get("sandbox.required", False))
         self.session_always: set[str] = set()
 
@@ -120,8 +141,10 @@ class Policy:
         rel = self.relative(target)
         name = target.name
         for pattern in self.deny_read:
-            if _glob_any_case(pattern, rel) or _glob_any_case(pattern, name):
-                return pattern
+            # "secrets/**" protects the folder itself too: its file names can be telling.
+            for glob in {pattern, pattern.removesuffix("/**")}:
+                if _glob_any_case(glob, rel) or _glob_any_case(glob, name):
+                    return pattern
         return None
 
     # ---- rules -------------------------------------------------------------
@@ -131,6 +154,24 @@ class Policy:
             rkind, _, pattern = rule.partition(":")
             if rkind == kind and _glob_any_case(pattern, value):
                 return rule
+        return None
+
+    def _deny_command_rule(self, command: str) -> str | None:
+        """A deny rule that matches the command or any command found inside it."""
+        rule = self._deny_rule(RUN, " ".join(command.split()))
+        if rule:
+            return rule
+        patterns = [
+            (rule, _fold(rule.partition(":")[2]))
+            for rule in self.deny_rules
+            if rule.startswith(f"{RUN}:")
+        ]
+        for words in shell.spellings(command):
+            words = [_fold(word) for word in words]
+            text = " ".join(words)
+            for rule, pattern in patterns:
+                if any(_glob(pattern, t) for t in (text, *shell.with_rule_flags(words, pattern))):
+                    return rule
         return None
 
     def _allow_rule(self, kind: str, value: str) -> str | None:
@@ -169,6 +210,10 @@ class Policy:
             return Verdict(Decision.DENY, f"blocked by rule {rule}")
         if kind == WRITE and self.mode == "read-only":
             return Verdict(Decision.DENY, "saicode is in read-only mode")
+        if kind == WRITE and (
+            _in_control_dir(Path(path).parts) or _in_control_dir(PurePosixPath(rel).parts)
+        ):
+            return Verdict(Decision.ASK, warning=_CONTROL_WARNING)
         rule = self._allow_rule(kind, rel)
         if rule:
             return Verdict(Decision.ALLOW, f"allowed by rule {rule}")
@@ -179,16 +224,14 @@ class Policy:
         return Verdict(Decision.ASK)
 
     def check_command(self, command: str) -> Verdict:
-        cmd = " ".join(command.split())
-        folded = _fold(cmd)
-        for pattern in self.deny_read:
-            for token in _literal_tokens(pattern):
-                found = token.search(folded)
-                if found:
-                    return Verdict(
-                        Decision.DENY, f"command touches a protected file ({found.group(0)})"
-                    )
-        rule = self._deny_rule(RUN, cmd)
+        text = _NOT_A_FILE.sub(" ", _fold(" ".join(command.split())))
+        for names in self._protected_names:
+            found = [name.search(text) for name in names]
+            if found and found[-1] and all(found):
+                return Verdict(
+                    Decision.DENY, f"command touches a protected file ({found[-1].group(0)})"
+                )
+        rule = self._deny_command_rule(command)
         if rule:
             return Verdict(Decision.DENY, f"blocked by rule {rule}")
         if self.mode == "read-only":

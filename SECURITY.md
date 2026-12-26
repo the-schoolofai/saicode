@@ -33,7 +33,8 @@ Examples of issues we want to hear about:
 - reading or changing a protected file (`permissions.deny_read`)
 - a change or command that runs without the approval the policy requires
 - a project config (`.saicode/config.toml`) loosening permissions or changing
-  logging, identity or the provider allowlist
+  logging, identity, the provider allowlist or the sandbox
+- a way for a user to avoid the system policy
 - an API key being written to disk or into the session log
 
 ## Known limits
@@ -44,3 +45,6 @@ These are documented and are not treated as vulnerabilities in 0.3.x:
   approves runs with the user's own permissions.
 - Blocking protected files inside shell commands is best-effort text matching
   until the sandbox ships.
+- `deny` rules for commands are a safety net. They look at each part of a command
+  and at common other spellings, but a script or a variable can still hide a command.
+- The session log hides likely secrets in commands. It cannot recognize every secret.

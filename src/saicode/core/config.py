@@ -9,19 +9,26 @@ Layers are merged in this order (later wins):
 
 Security lists (``permissions.deny`` and ``permissions.deny_read``) are
 *unioned* across every layer, so no layer can remove a rule another added.
-Every known setting must have the same type as its default; a layer with a wrong
-type is refused, because merging it could replace a list instead of adding to it.
+Every setting is checked when it is loaded (type, allowed values, rule format), and a
+layer with a mistake is refused: a misspelled policy must never act like no policy.
+Unknown settings are refused in the user config and the system policy. In a project
+config they are ignored, because the repository may be written for a newer saicode.
 
 A project config comes from the repository, so it is untrusted: its
 ``permissions.allow`` rules are ignored unless the user config sets
 ``trust_project_permissions = true`` and the system policy does not forbid it.
-It can never change logging, identity or the provider allowlist (PROJECT_NEVER).
+It can never change logging, identity, the provider allowlist or the sandbox mode
+(PROJECT_NEVER), and it can only make ``sandbox.required`` and ``ui.max_tool_steps``
+stricter.
 """
 
 from __future__ import annotations
 
 import copy
+import ctypes
+import difflib
 import os
+import re
 import sys
 import tomllib
 from dataclasses import dataclass, field
@@ -35,7 +42,16 @@ PROJECT_NEVER: dict[str, tuple[str, ...]] = {
     "logging": ("sessions", "dir", "include_content"),
     "identity": ("email",),
     "providers": ("allowed",),
+    "sandbox": ("mode",),
 }
+
+# Settings that accept only certain values.
+CHOICES: dict[str, tuple[str, ...]] = {
+    "permissions.mode": ("ask", "read-only"),
+    "sandbox.mode": ("off",),  # more arrive with the sandbox in phase A2
+}
+
+_RULE = re.compile(r"(?:run|write|read|list):\S(?:.*\S)?", re.DOTALL)
 
 DEFAULTS: dict[str, Any] = {
     "model": {
@@ -51,14 +67,36 @@ DEFAULTS: dict[str, Any] = {
         # "ask"  - ask before file changes and commands (default)
         # "read-only" - deny every file change and command
         "mode": "ask",
-        # Rules: "run:<command glob>", "write:<path glob>", "read:<path glob>"
+        # Rules: "run:<command glob>", "write:<path glob>", "read:<path glob>",
+        # "list:<folder glob>". The run rules below catch mistakes; they are not a sandbox.
         "allow": [],
         "deny": [
             "run:rm -rf /*",
             "run:rm -rf ~*",
+            "run:rm -rf $HOME*",
+            "run:rm -rf ${HOME}*",
             "run:sudo *",
+            "run:doas *",
+            # Running downloaded text: curl ... | sh, sh -c "$(curl ...)"
             "run:* | sh",
+            "run:* | sh -*",
             "run:* | bash",
+            "run:* | bash -*",
+            "run:* | zsh",
+            "run:* | zsh -*",
+            "run:* | dash",
+            "run:* | dash -*",
+            "run:* | ksh",
+            "run:* | ksh -*",
+            "run:* | python",
+            "run:* | python -",
+            "run:* | python3",
+            "run:* | python3 -",
+            "run:* | perl",
+            "run:* | ruby",
+            "run:* | node",
+            "run:*sh -c $(curl *",
+            "run:*sh -c $(wget *",
         ],
         # Files the agent may never read, write or touch in a command.
         "deny_read": [
@@ -66,16 +104,53 @@ DEFAULTS: dict[str, Any] = {
             ".env.*",
             "**/.env",
             "**/.env.*",
+            "**/.env-*",
+            "**/.env_*",
+            "**/*.env",
+            "**/.envrc",
+            # Keys and certificates
             "**/*.pem",
             "**/*.key",
+            "**/*.p12",
+            "**/*.pfx",
+            "**/*.jks",
+            "**/*.keystore",
+            "**/*.ppk",
             "**/id_rsa*",
+            "**/id_dsa*",
+            "**/id_ecdsa*",
             "**/id_ed25519*",
             "**/.ssh/**",
+            "**/.gnupg/**",
+            # Files that usually hold passwords or tokens
             "**/secrets/**",
+            "**/secret*.json",
+            "**/secret*.yaml",
+            "**/secret*.yml",
+            "**/secret*.toml",
             "**/credentials*",
+            "**/service-account*.json",
+            "**/service_account*.json",
+            "**/token.json",
+            "**/wp-config.php",
+            "**/*.tfstate",
+            "**/*.tfstate.*",
+            "**/*.tfvars",
+            "**/*.tfvars.json",
+            # Logins of common tools
             "**/.aws/**",
+            "**/.kube/**",
+            "**/.docker/config.json",
+            "**/.git/config",
+            "**/.git-credentials",
+            "**/.netrc",
+            "**/_netrc",
             "**/.npmrc",
+            "**/.yarnrc.yml",
             "**/.pypirc",
+            "**/.pgpass",
+            "**/.htpasswd",
+            "**/.vault-token",
         ],
         "allow_always": True,  # may the user choose "always allow" for a session?
         "trust_project_permissions": False,
@@ -102,16 +177,23 @@ DEFAULTS: dict[str, Any] = {
 }
 
 
+def _windows_program_data() -> Path:
+    """The shared data folder, asked from Windows because a user can change %PROGRAMDATA%."""
+    buffer = ctypes.create_unicode_buffer(260)
+    windll: Any = getattr(ctypes, "windll", None)
+    common_appdata = 0x23
+    if windll and windll.shell32.SHGetFolderPathW(None, common_appdata, None, 0, buffer) == 0:
+        return Path(buffer.value)
+    return Path(r"C:\ProgramData")
+
+
 def system_policy_path() -> Path:
-    override = os.environ.get("SAICODE_SYSTEM_POLICY")
-    if override:
-        return Path(override)
+    """Fixed on purpose: no environment variable may point saicode at another policy."""
     platform: str = sys.platform
     if platform == "darwin":
         return Path("/Library/Application Support/saicode/policy.toml")
     if platform.startswith("win"):
-        base = os.environ.get("PROGRAMDATA", r"C:\ProgramData")
-        return Path(base) / "saicode" / "policy.toml"
+        return _windows_program_data() / "saicode" / "policy.toml"
     return Path("/etc/saicode/policy.toml")
 
 
@@ -170,12 +252,19 @@ class Config:
 
 
 def _read_toml(path: Path) -> dict[str, Any]:
-    if not path.is_file():
-        return {}
+    """The file's content, or {} if there is no file.
+
+    A file that is there but cannot be read is an error. Path.is_file() must not decide
+    this: from Python 3.14 it says False for a file in a folder without access.
+    """
     try:
         with path.open("rb") as f:
             return tomllib.load(f)
-    except (tomllib.TOMLDecodeError, OSError) as e:
+    except (FileNotFoundError, NotADirectoryError) as e:
+        if path.is_symlink():
+            raise ConfigError(f"Could not read {path}: it links to a missing file.") from e
+        return {}
+    except (OSError, ValueError) as e:  # ValueError: not TOML, or not UTF-8 text
         raise ConfigError(f"Could not read {path}: {e}") from e
 
 
@@ -199,6 +288,47 @@ def _check_types(data: dict, defaults: dict, path: Path, prefix: str = "") -> No
             raise ConfigError(f"{path}: '{dotted}' must be {_type_name(expected)}.")
         if isinstance(value, dict):
             _check_types(value, expected, path, f"{dotted}.")
+
+
+def _check_values(data: dict, path: Path) -> None:
+    """Refuse values that would silently act like the default or never match anything."""
+    values = Config(data)
+    for dotted, choices in CHOICES.items():
+        value = values.get(dotted)
+        if value is not None and value not in choices:
+            allowed = " or ".join(f'"{c}"' for c in choices)
+            raise ConfigError(f"{path}: '{dotted}' must be {allowed}, not \"{value}\".")
+    if values.get("ui.max_tool_steps", 1) < 1:
+        raise ConfigError(f"{path}: 'ui.max_tool_steps' must be 1 or more.")
+    for dotted in ("permissions.allow", "permissions.deny"):
+        for rule in values.get(dotted, []):
+            if not _RULE.fullmatch(rule):
+                raise ConfigError(
+                    f"{path}: '{dotted}' has the rule \"{rule}\", but a rule must look like "
+                    '"run:git push*" and start with run:, write:, read: or list:.'
+                )
+
+
+def _check_names(data: dict, defaults: dict, path: Path, prefix: str = "") -> None:
+    """Refuse unknown settings: most are spelling mistakes that would have no effect."""
+    for key, value in data.items():
+        if key not in defaults:
+            close = difflib.get_close_matches(key, defaults, n=1)
+            hint = f" Did you mean '{prefix}{close[0]}'?" if close else ""
+            raise ConfigError(f"{path}: unknown setting '{prefix}{key}'.{hint}")
+        if isinstance(value, dict):
+            _check_names(value, defaults[key], path, f"{prefix}{key}.")
+
+
+def _keep_stricter(project: dict, user: dict) -> None:
+    """Drop project settings that would loosen what the user (or the default) has set."""
+    sandbox = project.get("sandbox", {})
+    if not sandbox.get("required"):
+        sandbox.pop("required", None)
+    ui = project.get("ui", {})
+    limit = user.get("ui", {}).get("max_tool_steps", DEFAULTS["ui"]["max_tool_steps"])
+    if ui.get("max_tool_steps", 0) > limit:
+        del ui["max_tool_steps"]
 
 
 def _merge(base: dict, over: dict, layer: str, sources: dict, prefix: tuple = ()) -> None:
@@ -244,6 +374,9 @@ def load_config(workdir: Path) -> Config:
         (system_path, system),
     ):
         _check_types(layer_data, DEFAULTS, layer_path)
+        _check_values(layer_data, layer_path)
+        if layer_data is not project:
+            _check_names(layer_data, DEFAULTS, layer_path)
 
     trust_project = bool(
         system.get("permissions", {}).get(
@@ -253,12 +386,13 @@ def load_config(workdir: Path) -> Config:
     )
     if project:
         # A repository may never redirect or switch off the audit log, change who the
-        # user is, or widen the provider list.
+        # user is, widen the provider list or choose the sandbox.
         for section, keys in PROJECT_NEVER.items():
             node = project.get(section)
             if isinstance(node, dict):
                 for key in keys:
                     node.pop(key, None)
+        _keep_stricter(project, user)
         perms = project.get("permissions")
         if isinstance(perms, dict):
             perms.pop("trust_project_permissions", None)  # a repo cannot trust itself
