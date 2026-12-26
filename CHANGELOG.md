@@ -23,6 +23,7 @@ While the version is `0.x`, minor releases may contain breaking changes.
   A project config cannot open anything with them.
 - New commands: `saicode sandbox` checks the sandbox, `/sandbox` shows it and
   `/sandbox allow <domain>` opens a domain for the session.
+- On macOS, saicode hides its own environment variables, API keys included, from other programs.
 - The session log has a `network` event for every host a command asked for.
 
 ### Changed

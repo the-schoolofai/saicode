@@ -218,6 +218,11 @@ def main(argv: list[str] | None = None) -> None:
     p_sandbox.add_argument("words", nargs=argparse.REMAINDER, metavar="command")
     args = parser.parse_args(argv)
 
+    if sys.platform == "darwin":
+        from saicode.sandbox.macos import hide_environment
+
+        hide_environment()
+
     workdir = Path.cwd().resolve()
     if args.command == "login":
         cmd_login(args.provider)
