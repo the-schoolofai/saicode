@@ -46,6 +46,14 @@ dev = [
     "mypy>=2.4",
 ]
 
+# Tools that build and check the published files. uv.lock pins their exact versions and
+# hashes; CI builds with these instead of downloading the newest ones.
+[dependency-groups]
+release = [
+    "hatchling>=1.27",
+    "twine>=6",
+]
+
 [project.scripts]
 saicode = "saicode.cli.main:main"
 

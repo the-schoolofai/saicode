@@ -13,6 +13,10 @@ stored anywhere.
 Every release runs the full CI first and publishes exactly the files CI built and
 checked. Nothing is rebuilt between the checks and the upload.
 
+The build tools (`hatchling`, `twine`) are in the `release` dependency group, so
+`uv.lock` pins their exact versions and hashes. Update them with
+`uv lock --upgrade-package hatchling --upgrade-package twine`.
+
 ---
 
 ## One-time setup

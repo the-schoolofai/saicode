@@ -7,6 +7,7 @@ they hand an ApprovalRequest to the approver the front end provides.
 from __future__ import annotations
 
 import difflib
+import os
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -80,7 +81,12 @@ def _diff(path: str, old: str, new: str) -> str:
 
     Lines are split on newlines only, and a missing final newline is marked as git does.
     Otherwise "-old" and "+new" would be joined and an added line would look removed.
+
+    Windows line endings are left out only if every line has them before and after.
+    Otherwise they stay visible, so a change of line endings is never hidden.
     """
+    if _is_crlf(old) and _is_crlf(new):
+        old, new = old.replace("\r\n", "\n"), new.replace("\r\n", "\n")
 
     def lines(text: str) -> list[str]:
         return re.findall(r"[^\n]*\n|[^\n]+", text)
@@ -89,6 +95,81 @@ def _diff(path: str, old: str, new: str) -> str:
     return "".join(
         line if line.endswith("\n") else f"{line}\n\\ No newline at end of file\n" for line in diff
     )
+
+
+# ---- files ------------------------------------------------------------------
+
+# Files are read and written as bytes: text mode would change the line endings.
+
+
+def _is_crlf(text: str) -> bool:
+    """True if every line ends the Windows way."""
+    return "\r\n" in text and not re.search(r"(?<!\r)\n", text)
+
+
+def _not_a_file(path: str, target: Path) -> ToolOutcome | None:
+    if not target.exists() or target.is_file():
+        return None
+    return ToolOutcome(
+        f"Error: {path} is a directory or a special file, not a regular file.",
+        "not a regular file",
+        "error",
+    )
+
+
+def _current(target: Path) -> bytes | None:
+    try:
+        return target.read_bytes()
+    except FileNotFoundError:
+        return None
+
+
+def _save(
+    ctx: ToolContext, path: str, target: Path, before: bytes | None, text: str
+) -> ToolOutcome | None:
+    """Write the file, unless it is no longer the one the user was asked about."""
+    data = text.encode("utf-8")  # first: a failure here must not leave an empty file
+    if ctx.policy.resolve(path) != target or _current(target) != before:
+        return ToolOutcome(
+            f"Error: {path} was changed by something else before it could be saved. "
+            "Nothing was written. Read it again before you retry.",
+            "changed by something else, not saved",
+            "error",
+        )
+    target.parent.mkdir(parents=True, exist_ok=True)
+    no_links = getattr(os, "O_NOFOLLOW", 0)  # not on Windows
+    with open(
+        target,
+        "xb" if before is None else "wb",
+        opener=lambda name, flags: os.open(name, flags | no_links, 0o666),
+    ) as f:
+        f.write(data)
+    return None
+
+
+def _replace_once(text: str, old: str, new: str) -> tuple[str, int]:
+    """Replace old if it is there exactly once; also return how often it was found.
+
+    The model sees and sends "\\n" for every line ending. Only the lines it changes are
+    touched, and they get the line ending that was there before.
+    """
+    shown = text.replace("\r\n", "\n")
+    old = old.replace("\r\n", "\n")
+    count = shown.count(old)
+    if count != 1:
+        return text, count
+    is_crlf = [m.group() == "\r\n" for m in re.finditer(r"\r?\n", text)]
+
+    def position(i: int) -> int:  # in text, for a position in shown
+        return i + sum(is_crlf[: shown.count("\n", 0, i)])
+
+    found = shown.index(old)
+    start, end = position(found), position(found + len(old))
+    around = text[start:end] if "\n" in text[start:end] else text
+    new = new.replace("\r\n", "\n")
+    if "\r\n" in around:
+        new = new.replace("\n", "\r\n")
+    return text[:start] + new + text[end:], 1
 
 
 # ---- tools ------------------------------------------------------------------
@@ -114,8 +195,12 @@ def read_file(ctx: ToolContext, path: str) -> ToolOutcome:
     if verdict.decision is Decision.DENY:
         return _denied(verdict.reason)
     target = ctx.policy.resolve(path)
+    assert target is not None
+    problem = _not_a_file(path, target)
+    if problem:
+        return problem
     try:
-        text = target.read_text(encoding="utf-8")  # type: ignore[union-attr]
+        text = target.read_bytes().decode("utf-8").replace("\r\n", "\n")
     except Exception as e:
         return ToolOutcome(f"Error reading {path}: {e}", f"failed: {e}", "error")
     lines = text.count("\n") + 1
@@ -131,12 +216,15 @@ def write_file(ctx: ToolContext, path: str, content: str) -> ToolOutcome:
         return _denied(verdict.reason)
     target = ctx.policy.resolve(path)
     assert target is not None
-    if target.is_dir():
-        return ToolOutcome(f"Error: {path} is a directory, not a file.", "is a directory", "error")
-    exists = target.exists()
+    problem = _not_a_file(path, target)
+    if problem:
+        return problem
+    before = _current(target)
+    old = (before or b"").decode("utf-8", errors="replace")
+    if _is_crlf(old) and "\r\n" not in content:
+        content = content.replace("\n", "\r\n")  # the model sends "\n" for every line ending
     if verdict.decision is Decision.ASK:
-        if exists:
-            old = target.read_text(encoding="utf-8", errors="replace")
+        if before is not None:
             detail = _diff(path, old, content)
             req = ApprovalRequest(WRITE, f"Overwrite {path}", detail or "(no changes)", "diff")
         else:
@@ -144,8 +232,9 @@ def write_file(ctx: ToolContext, path: str, content: str) -> ToolOutcome:
         if not _ask(ctx, req, verdict):
             return ToolOutcome("The user denied this write.", "denied by user", "denied")
     _note_automatic(ctx, WRITE, verdict)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(content, encoding="utf-8")
+    problem = _save(ctx, path, target, before, content)
+    if problem:
+        return problem
     return ToolOutcome(
         f"Wrote {path}", f"saved ({len(content.splitlines())} lines)", content=content
     )
@@ -157,25 +246,30 @@ def edit_file(ctx: ToolContext, path: str, old_text: str, new_text: str) -> Tool
         return _denied(verdict.reason)
     target = ctx.policy.resolve(path)
     assert target is not None
+    problem = _not_a_file(path, target)
+    if problem:
+        return problem
     try:
-        text = target.read_text(encoding="utf-8")
+        before = target.read_bytes()
+        text = before.decode("utf-8")
     except Exception as e:
         return ToolOutcome(f"Error reading {path}: {e}", f"failed: {e}", "error")
-    count = text.count(old_text)
+    new_full, count = _replace_once(text, old_text, new_text)
     if count != 1:
         return ToolOutcome(
             f"Error: old_text found {count} times; it must appear exactly once.",
             f"text matched {count} times, expected 1",
             "error",
         )
-    new_full = text.replace(old_text, new_text)
     diff = _diff(path, text, new_full)
     if verdict.decision is Decision.ASK and not _ask(
         ctx, ApprovalRequest(WRITE, f"Edit {path}", diff, "diff"), verdict
     ):
         return ToolOutcome("The user denied this edit.", "denied by user", "denied")
     _note_automatic(ctx, WRITE, verdict)
-    target.write_text(new_full, encoding="utf-8")
+    problem = _save(ctx, path, target, before, new_full)
+    if problem:
+        return problem
     return ToolOutcome(f"Edited {path}", "saved", content=diff)
 
 
@@ -303,14 +397,20 @@ def execute(ctx: ToolContext, name: str, args: dict[str, Any]) -> ToolOutcome:
     entry = TOOLS.get(name)
     if entry is None:
         return ToolOutcome(f"Unknown tool {name}", f"unknown tool {name}", "error")
-    _, handler, _ = entry
+    spec, handler, _ = entry
+    for key, value in args.items():
+        if key in spec.parameters["properties"] and not isinstance(value, str):
+            return ToolOutcome(
+                f"Bad arguments for {name}: {key} must be text.", "bad arguments", "error"
+            )
     try:
         return handler(ctx, **args)
     except TypeError as e:
         return ToolOutcome(f"Bad arguments for {name}: {e}", "bad arguments", "error")
-    except (OSError, UnicodeError) as e:
-        # A failed file operation (folder instead of file, no permission, disk full, ...)
-        # is reported to the model instead of ending the session.
+    except (OSError, ValueError, RuntimeError) as e:
+        # A failed file operation (no permission, disk full, ...) or an impossible path
+        # (a null character, links in a circle) is reported to the model instead of
+        # ending the session.
         reason = e.strerror if isinstance(e, OSError) and e.strerror else str(e)
         return ToolOutcome(f"Error: {name} failed: {reason}", f"failed: {reason}", "error")
 

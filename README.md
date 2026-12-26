@@ -135,6 +135,9 @@ Rules that block ignore letter case (`.ENV` is treated like `.env`); `allow` rul
 `run:git push*` blocks `cd . && git push` and `git -C . push`. They catch mistakes; they are **not** a
 guarantee. A script, a variable or another program can still do the same thing.
 
+Commands get no keyboard input, so use options such as `--yes` for programs that ask questions. After
+5 minutes a command is stopped, together with every program it started.
+
 Commands do not receive `GEMINI_API_KEY` or `GOOGLE_API_KEY`. If your own tests need such a key, let
 them read it from somewhere else, or run them yourself.
 
