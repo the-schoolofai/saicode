@@ -53,8 +53,9 @@ def short_home(path: Path | str) -> str:
     return "~" + s[len(home) :] if s.startswith(home) else s
 
 
-# Terminal control characters (except tab and newline) and text-direction overrides.
-_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
+# Terminal control characters (except tab and newline), text-direction overrides and
+# halves of a character (surrogates), which cannot be printed.
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069\ud800-\udfff]")
 
 
 def _escaped(char: str) -> str:
@@ -193,7 +194,10 @@ def approver(req: ApprovalRequest) -> str:
         + (f"  (a) always for {kind_name}" if req.can_always else "")
     )
     while True:
-        answer = console.input(f"  [bold]Allow?[/] [{MUTED}]{options}[/] ").strip().lower()
+        try:
+            answer = console.input(f"  [bold]Allow?[/] [{MUTED}]{options}[/] ").strip().lower()
+        except EOFError:  # Ctrl-D
+            return "no"
         if answer in ("y", "yes"):
             return "yes"
         if answer in ("n", "no", ""):
@@ -253,9 +257,13 @@ class App:
         for i, name in enumerate(candidates, 1):
             table.add_row(f"[{ACCENT}]{i}[/]", Text(visible(name)))
         console.print(table)
-        choice = console.input(
-            f"  [bold]{prompt}[/] [{MUTED}](number, Enter to cancel)[/] "
-        ).strip()
+        try:
+            choice = console.input(
+                f"  [bold]{prompt}[/] [{MUTED}](number, Enter to cancel)[/] "
+            ).strip()
+        except (EOFError, KeyboardInterrupt):
+            console.print()
+            return None
         if choice.isdigit() and 1 <= int(choice) <= len(candidates):
             return candidates[int(choice) - 1]
         return None
@@ -285,7 +293,7 @@ class App:
             )
             if self.config.is_locked("model.name"):
                 return None  # another model is not the user's choice
-            options = [m for m in self.config.get("model.fallbacks", []) if m != model]
+            options = [m for m in self.config.get("model.fallbacks", []) if m != self.agent.model]
             chosen = self.pick(options, "Switch to another model and retry?") if options else None
             if chosen:
                 self.agent.switch_model(chosen)
@@ -344,7 +352,7 @@ class App:
         info.add_column()
         info.add_row("version", __version__)
         info.add_row("model", Text(self.agent.model, style=f"bold {ACCENT}"))
-        info.add_row("workspace", short_home(self.workdir))
+        info.add_row("workspace", Text(visible(short_home(self.workdir))))
         info.add_row(
             "permissions",
             self.policy.mode
@@ -408,21 +416,22 @@ class App:
         table = Table.grid(padding=(0, 2))
         table.add_column(style=MUTED, justify="right")
         table.add_column()
-        table.add_row("session", self.bus.session_id)
-        table.add_row("user", self.bus.user)
-        table.add_row("provider", self.provider.name)
-        table.add_row("model", self.agent.model)
-        table.add_row("api key", self.key_source)
-        table.add_row("permissions", self.policy.mode)
-        table.add_row("commands run", f"{self.runner_name} (sandbox arrives in phase A2)")
-        table.add_row("session log", short_home(self.log.path) if self.log else "off")
-        table.add_row(
-            "config layers",
-            ", ".join(
-                layer.name + (f" ({short_home(layer.path)})" if layer.path else "")
-                for layer in self.config.layers
-            ),
+        layers = ", ".join(
+            layer.name + (f" ({short_home(layer.path)})" if layer.path else "")
+            for layer in self.config.layers
         )
+        for name, value in (
+            ("session", self.bus.session_id),
+            ("user", self.bus.user),
+            ("provider", self.provider.name),
+            ("model", self.agent.model),
+            ("api key", self.key_source),
+            ("permissions", self.policy.mode),
+            ("commands run", f"{self.runner_name} (sandbox arrives in phase A2)"),
+            ("session log", short_home(self.log.path) if self.log else "off"),
+            ("config layers", layers),
+        ):
+            table.add_row(name, Text(visible(value)))  # Text: a "[" in a path is not markup
         console.print(
             Panel(
                 table,
@@ -486,6 +495,8 @@ class App:
                 console.print(Text(f"  unknown command {cmd} - type /help", style=WARN))
         except ProviderError as e:
             self.handle_error(e)
+        except KeyboardInterrupt:  # while the model service is asked for its models
+            console.print(Text("  cancelled", style=WARN))
         return True
 
     def run(self) -> None:
