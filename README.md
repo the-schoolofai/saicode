@@ -244,6 +244,9 @@ Maintainers: the release process is described in [RELEASING.md](https://github.c
 - The sandbox shares the kernel with your system. For code you know to be hostile, use a virtual machine.
 - In the sandbox, git over SSH does not work (use HTTPS). On macOS, programs that check certificates
   through the system fail: `go get`, and Apple's `curl` for some sites. pip, npm, uv and git work.
+- On macOS, a command can read the environment variables of your other running programs, except
+  Apple's own: no sandbox rule stops it. saicode hides its own. Keep keys in the keychain
+  (`saicode login`), not in variables of programs that stay open.
 - On macOS, the system now and then refuses a program's first connection to an allowed domain (6 of
   about 3,600 in our measurements). Run the command again.
 - "Always" for file changes also covers code that your next test run or build will execute.

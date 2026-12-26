@@ -165,26 +165,80 @@ def test_the_home_folder_is_closed(run):
     assert result.exit_code != 0
 
 
-def test_other_programs_cannot_be_read_or_stopped(run):
-    victim = subprocess.Popen(["/bin/sleep", "60"], env={"HIDDEN": SECRET})
+def test_other_programs_cannot_be_listed_or_stopped(run):
+    # Not /bin/sleep: macOS protects its own programs, and that would hide a mistake here.
+    code = "import time; time.sleep(60)"
+    victim = subprocess.Popen([sys.executable, "-c", code], env={"HIDDEN": SECRET})
     try:
-        code = f"""
-import ctypes
-libc = ctypes.CDLL(None)
-name = (ctypes.c_int * 3)(1, 49, {victim.pid})  # kern.procargs2
-data = ctypes.create_string_buffer(200000)
-size = ctypes.c_size_t(200000)
-libc.sysctl(name, 3, data, ctypes.byref(size), None, 0)
-print(data.raw[: size.value])
-"""
-        command = python(code) if MAC else "cat /proc/*/environ | tr '\\0' '\\n'"
-        assert SECRET not in run(f"{command}; ps eww -A").output
+        assert SECRET not in run("ps eww -A; ps eww -p " + str(victim.pid)).output
+        if not MAC:  # on macOS, see the next test
+            assert SECRET not in run("cat /proc/*/environ | tr '\\0' '\\n'").output
         run(f"kill -9 {victim.pid}")
         time.sleep(0.2)
         assert victim.poll() is None
     finally:
         victim.kill()
         victim.wait()
+
+
+READ_ENVIRONMENT = """
+import ctypes, sys
+name = (ctypes.c_int * 3)(1, 49, int(sys.argv[1]))  # kern.procargs2
+data = ctypes.create_string_buffer(1 << 20)
+size = ctypes.c_size_t(1 << 20)
+if ctypes.CDLL(None).sysctl(name, 3, data, ctypes.byref(size), None, 0):
+    sys.exit("could not read")
+print(data.raw[: size.value])
+"""
+
+
+@pytest.mark.skipif(not MAC, reason="needs macOS")
+def test_nobody_can_read_the_environment_of_saicode(repo):
+    """No rule of the macOS sandbox stops this, so there must be nothing to read."""
+
+    def visible(process):
+        command = [sys.executable, "-c", READ_ENVIRONMENT, str(process.pid)]
+        done = subprocess.run(command, capture_output=True, text=True, check=True)
+        assert "python" in done.stdout.lower()
+        return SECRET in done.stdout
+
+    def start(*args):
+        env = {**os.environ, "GEMINI_API_KEY": SECRET, "DATABASE_URL": f"x://{SECRET}@y"}
+        process = subprocess.Popen([sys.executable, *args], env=env, cwd=repo)
+        started.append(process)
+        end = time.monotonic() + 30
+        while not (repo / "ready").exists() and time.monotonic() < end:
+            time.sleep(0.05)
+        (repo / "ready").unlink()
+        return process
+
+    started: list[subprocess.Popen] = []
+    wait = "open('ready', 'w').close(); import time; time.sleep(60)"
+    try:
+        assert visible(start("-c", wait))  # the way to read it works
+        assert not visible(start("-m", "saicode", "sandbox", "echo > ready; sleep 60"))
+    finally:
+        for process in started:
+            process.kill()
+            process.wait()
+
+
+@pytest.mark.skipif(not MAC, reason="needs macOS")
+def test_hiding_the_environment_changes_no_variable():
+    code = """
+import os, subprocess
+from saicode.sandbox.macos import hide_environment
+before = dict(os.environb)
+hide_environment()
+hide_environment()  # a second time does no harm
+assert dict(os.environb) == before
+child = subprocess.run(["/usr/bin/env", "-0"], capture_output=True).stdout
+assert sorted(child.split(b"\\0")[:-1]) == sorted(k + b"=" + v for k, v in before.items())
+print("same")
+"""
+    env = {**os.environ, "EMPTY": "", "UNICODE": "\u00e4\u4f60", "LONG": "x" * 50_000, "EQ": "a=b"}
+    done = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True)
+    assert done.stdout == "same\n", done.stderr
 
 
 def test_the_environment_has_no_secrets(run, monkeypatch):

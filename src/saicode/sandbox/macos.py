@@ -9,6 +9,8 @@ command starts. They cannot be removed again.
 
 from __future__ import annotations
 
+import contextlib
+import ctypes
 import os
 import re
 import signal
@@ -62,8 +64,8 @@ _SERVICES = (
     "com.apple.logd",
 )
 
-# Not in the list on purpose: kern.procargs2, which shows the environment of the user's
-# other programs, API keys included.
+# A gap that no rule closes: kern.procargs2, asked for by number, shows the environment of the
+# user's other programs even with "(deny sysctl*)". See hide_environment.
 _SYSCTL_PREFIXES = ("hw.", "machdep.cpu.", "kern.proc.pgrp.", "kern.proc.pid.", "vm.loadavg")
 _SYSCTL_NAMES = (
     *("kern.argmax", "kern.hostname", "kern.maxfiles", "kern.maxfilesperproc", "kern.maxproc"),
@@ -236,6 +238,32 @@ def profile(layout: Layout, proxy_port: int | None = None) -> str:
 
 def command_line(rules: str, command: str) -> list[str]:
     return [SANDBOX_EXEC, "-p", rules, "/bin/sh", "-c", command]
+
+
+def hide_environment() -> None:
+    """Remove this program's environment, API keys included, from where others can read it.
+
+    macOS shows the memory in which a program received its environment to every program of
+    the same user, sandboxed or not. So the variables move to memory of our own, and the
+    old place is overwritten. They keep their values for us and the programs we start.
+    """
+    get = ctypes.CDLL(None)._NSGetEnviron
+    get.restype = ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))
+
+    def places() -> list[int]:
+        array = get().contents
+        found: list[int] = []
+        while address := array[len(found)]:
+            found.append(address)
+        return found
+
+    before = places()
+    for name, value in list(os.environb.items()):
+        with contextlib.suppress(OSError, ValueError):  # a name that cannot be set again
+            os.unsetenv(name)  # without this, the new value could go to the old place
+            os.putenv(name, value)
+    for address in set(before) - set(places()):
+        ctypes.memset(address, 0, len(ctypes.string_at(address)))
 
 
 def never_started(exit_code: int, output: str) -> bool:

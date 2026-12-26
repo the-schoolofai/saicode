@@ -75,7 +75,7 @@ def run_checks(runner: Runner, project: Path) -> list[Check]:
         python = shlex.quote(os.path.realpath(sys.executable))
         check("Python starts in the sandbox", attempt(f'{python} -I -S -c "pass"'), True)
         check(
-            "Programs on this computer cannot be reached",
+            "Network ports of this computer cannot be reached",
             attempt(f"{python} -I -S -c {shlex.quote(code)}"),
             False,
         )

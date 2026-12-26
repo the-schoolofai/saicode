@@ -50,6 +50,9 @@ These are documented and are not treated as vulnerabilities:
 - Project files that a command may change, such as build scripts and tests, can start programs when
   the user runs them outside the sandbox.
 - Weaknesses of the kernel itself. The sandbox is not a virtual machine.
+- On macOS, a command can read the arguments and environment variables of the user's other programs
+  (`kern.procargs2`), except programs that macOS protects. The rules of the macOS sandbox have no
+  effect on this. saicode removes its own environment from there when it starts.
 - `deny` rules for commands are a safety net. They look at each part of a command
   and at common other spellings, but a script or a variable can still hide a command.
 - The session log hides likely secrets in commands. It cannot recognize every secret.
