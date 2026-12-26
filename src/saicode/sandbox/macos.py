@@ -240,6 +240,10 @@ def command_line(rules: str, command: str) -> list[str]:
     return [SANDBOX_EXEC, "-p", rules, "/bin/sh", "-c", command]
 
 
+# ARG_MAX, for the arguments and the environment together, and a little that macOS adds.
+_MAX_ARGUMENTS = (1 << 20) + (1 << 16)
+
+
 def hide_environment() -> None:
     """Remove this program's environment, API keys included, from where others can read it.
 
@@ -247,7 +251,12 @@ def hide_environment() -> None:
     the same user, sandboxed or not. So the variables move to memory of our own, and the
     old place is overwritten. They keep their values for us and the programs we start.
     """
-    get = ctypes.CDLL(None)._NSGetEnviron
+    libc = ctypes.CDLL(None)
+    top = ctypes.c_uint64()
+    size = ctypes.c_size_t(ctypes.sizeof(top))
+    if libc.sysctlbyname(b"kern.usrstack64", ctypes.byref(top), ctypes.byref(size), None, 0):
+        return
+    get = libc._NSGetEnviron
     get.restype = ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))
 
     def places() -> list[int]:
@@ -263,7 +272,10 @@ def hide_environment() -> None:
             os.unsetenv(name)  # without this, the new value could go to the old place
             os.putenv(name, value)
     for address in set(before) - set(places()):
-        ctypes.memset(address, 0, len(ctypes.string_at(address)))
+        # Only the place where macOS put them, at the end of the stack. A variable that was
+        # set later was in normal memory, which now belongs to something else.
+        if top.value - _MAX_ARGUMENTS <= address < top.value:
+            ctypes.memset(address, 0, len(ctypes.string_at(address)))
 
 
 def never_started(exit_code: int, output: str) -> bool:

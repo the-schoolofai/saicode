@@ -224,21 +224,33 @@ def test_nobody_can_read_the_environment_of_saicode(repo):
 
 
 @pytest.mark.skipif(not MAC, reason="needs macOS")
-def test_hiding_the_environment_changes_no_variable():
+def test_hiding_the_environment_damages_nothing():
+    """Variables set after the start are in normal memory. To wipe that would break saicode."""
     code = """
 import os, subprocess
 from saicode.sandbox.macos import hide_environment
+
+def in_a_child():
+    child = subprocess.run(["/usr/bin/env", "-0"], capture_output=True, check=True)
+    return dict(item.split(b"=", 1) for item in child.stdout.split(b"\\0")[:-1])
+
+for i in range(300):
+    os.environ[f"LATER_{i}"] = "v" * (i * 7 % 200)
 before = dict(os.environb)
-hide_environment()
-hide_environment()  # a second time does no harm
+for _ in range(5):
+    hide_environment()
+    now = in_a_child()
+    changed = [k for k in before.keys() | now.keys() if before.get(k) != now.get(k)]
+    assert not changed, changed
 assert dict(os.environb) == before
-child = subprocess.run(["/usr/bin/env", "-0"], capture_output=True).stdout
-assert sorted(child.split(b"\\0")[:-1]) == sorted(k + b"=" + v for k, v in before.items())
 print("same")
 """
     env = {**os.environ, "EMPTY": "", "UNICODE": "\u00e4\u4f60", "LONG": "x" * 50_000, "EQ": "a=b"}
-    done = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True)
-    assert done.stdout == "same\n", done.stderr
+    # macOS then checks all memory again and again, and stops the program if any is damaged.
+    env |= {"MallocCheckHeapStart": "1", "MallocCheckHeapEach": "200", "MallocScribble": "1"}
+    command = [sys.executable, "-c", code]
+    done = subprocess.run(command, env=env, capture_output=True, text=True, timeout=60)
+    assert done.stdout == "same\n" and done.returncode == 0, done.stderr[-2000:]
 
 
 def test_the_environment_has_no_secrets(run, monkeypatch):
