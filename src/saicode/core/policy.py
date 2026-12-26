@@ -109,7 +109,8 @@ def _name_patterns(pattern: str) -> list[re.Pattern[str]]:
 
 
 class Policy:
-    def __init__(self, config: Config, workdir: Path):
+    def __init__(self, config: Config, workdir: Path, sandboxed: bool = False):
+        """sandboxed: commands really run in a sandbox (Runner.isolated), not just by setting."""
         self.config = config
         self.workdir = workdir.resolve()
         perms = config.get("permissions", {})
@@ -119,7 +120,9 @@ class Policy:
         self.deny_read: list[str] = list(perms.get("deny_read", []))
         self.allow_always: bool = bool(perms.get("allow_always", True))
         self._protected_names = [_name_patterns(pattern) for pattern in self.deny_read]
+        self.sandboxed = sandboxed
         self.sandbox_required: bool = bool(config.get("sandbox.required", False))
+        self.auto_allow: bool = bool(config.get("sandbox.auto_allow", False))
         self.session_always: set[str] = set()
 
     # ---- paths -------------------------------------------------------------
@@ -236,11 +239,13 @@ class Policy:
             return Verdict(Decision.DENY, f"blocked by rule {rule}")
         if self.mode == "read-only":
             return Verdict(Decision.DENY, "saicode is in read-only mode")
-        if self.sandbox_required and self.config.get("sandbox.mode", "off") == "off":
+        if self.sandbox_required and not self.sandboxed:
             return Verdict(Decision.DENY, "policy requires a sandbox and none is available")
         rule = self._allow_command_rule(command)
         if rule:
             return Verdict(Decision.ALLOW, f"allowed by rule {rule}")
+        if self.auto_allow and self.sandboxed:
+            return Verdict(Decision.ALLOW, "allowed in the sandbox (sandbox.auto_allow)")
         if RUN in self.session_always:
             return Verdict(Decision.ALLOW, "allowed for this session")
         return Verdict(Decision.ASK)

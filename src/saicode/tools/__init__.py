@@ -7,16 +7,16 @@ they hand an ApprovalRequest to the approver the front end provides.
 from __future__ import annotations
 
 import difflib
-import os
 import re
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from saicode.ai.base import ToolSpec
+from saicode.core import beneath
 from saicode.core.policy import LIST, READ, RUN, WRITE, Decision, Policy, Verdict
-from saicode.sandbox import Runner
+from saicode.sandbox import Runner, SandboxError
 
 MAX_READ_CHARS = 100_000
 MAX_OUTPUT_CHARS = 20_000
@@ -31,6 +31,7 @@ class ApprovalRequest:
     detail_format: str  # "diff", "file:<path>" or "shell"
     can_always: bool = True
     warning: str = ""  # an extra risk the user should know before answering
+    note: str = ""  # where a command runs and what it can reach
 
 
 Approver = Callable[[ApprovalRequest], str]  # returns "yes", "no" or "always"
@@ -42,6 +43,7 @@ class ToolOutcome:
     summary: str  # one line for the screen and the audit log
     status: str = "ok"  # "ok" | "denied" | "error"
     content: str | None = None  # full content (logged only if include_content)
+    notes: list[str] = field(default_factory=list)  # what the sandbox refused
 
 
 @dataclass
@@ -53,6 +55,8 @@ class ToolContext:
     on_running: Callable[[str], None] = lambda command: None
     # Every decision about a change or a command, for the log: (kind, answer, reason)
     on_decision: Callable[[str, str, str], None] = lambda kind, answer, reason: None
+    # Every host a command asked for, for the log: {"host", "port", "allowed", "reason"}
+    on_network: Callable[[dict[str, Any]], None] = lambda event: None
 
 
 def _ask(ctx: ToolContext, req: ApprovalRequest, verdict: Verdict) -> bool:
@@ -117,9 +121,9 @@ def _not_a_file(path: str, target: Path) -> ToolOutcome | None:
     )
 
 
-def _current(target: Path) -> bytes | None:
+def _current(ctx: ToolContext, target: Path) -> bytes | None:
     try:
-        return target.read_bytes()
+        return beneath.read_bytes(ctx.policy.workdir, target)
     except FileNotFoundError:
         return None
 
@@ -129,21 +133,14 @@ def _save(
 ) -> ToolOutcome | None:
     """Write the file, unless it is no longer the one the user was asked about."""
     data = text.encode("utf-8")  # first: a failure here must not leave an empty file
-    if ctx.policy.resolve(path) != target or _current(target) != before:
+    if ctx.policy.resolve(path) != target or _current(ctx, target) != before:
         return ToolOutcome(
             f"Error: {path} was changed by something else before it could be saved. "
             "Nothing was written. Read it again before you retry.",
             "changed by something else, not saved",
             "error",
         )
-    target.parent.mkdir(parents=True, exist_ok=True)
-    no_links = getattr(os, "O_NOFOLLOW", 0)  # not on Windows
-    with open(
-        target,
-        "xb" if before is None else "wb",
-        opener=lambda name, flags: os.open(name, flags | no_links, 0o666),
-    ) as f:
-        f.write(data)
+    beneath.write_bytes(ctx.policy.workdir, target, data, new=before is None)
     return None
 
 
@@ -200,7 +197,7 @@ def read_file(ctx: ToolContext, path: str) -> ToolOutcome:
     if problem:
         return problem
     try:
-        text = target.read_bytes().decode("utf-8").replace("\r\n", "\n")
+        text = beneath.read_bytes(ctx.policy.workdir, target).decode("utf-8").replace("\r\n", "\n")
     except Exception as e:
         return ToolOutcome(f"Error reading {path}: {e}", f"failed: {e}", "error")
     lines = text.count("\n") + 1
@@ -219,7 +216,7 @@ def write_file(ctx: ToolContext, path: str, content: str) -> ToolOutcome:
     problem = _not_a_file(path, target)
     if problem:
         return problem
-    before = _current(target)
+    before = _current(ctx, target)
     old = (before or b"").decode("utf-8", errors="replace")
     if _is_crlf(old) and "\r\n" not in content:
         content = content.replace("\n", "\r\n")  # the model sends "\n" for every line ending
@@ -250,7 +247,7 @@ def edit_file(ctx: ToolContext, path: str, old_text: str, new_text: str) -> Tool
     if problem:
         return problem
     try:
-        before = target.read_bytes()
+        before = beneath.read_bytes(ctx.policy.workdir, target)
         text = before.decode("utf-8")
     except Exception as e:
         return ToolOutcome(f"Error reading {path}: {e}", f"failed: {e}", "error")
@@ -277,21 +274,29 @@ def run_command(ctx: ToolContext, command: str) -> ToolOutcome:
     verdict = ctx.policy.check_command(command)
     if verdict.decision is Decision.DENY:
         return _denied(verdict.reason)
-    if verdict.decision is Decision.ASK and not _ask(
-        ctx, ApprovalRequest(RUN, "Run command", command, "shell"), verdict
-    ):
+    if ctx.policy.sandbox_required and not ctx.runner.isolated:  # the runner itself decides
+        return _denied("policy requires a sandbox and none is available")
+    req = ApprovalRequest(RUN, "Run command", command, "shell", note=ctx.runner.describe())
+    if verdict.decision is Decision.ASK and not _ask(ctx, req, verdict):
         return ToolOutcome("The user denied this command.", "denied by user", "denied")
     _note_automatic(ctx, RUN, verdict)
     ctx.on_running(command)
-    result = ctx.runner.run(command, ctx.workdir)
+    try:
+        result = ctx.runner.run(command, ctx.workdir)
+    except SandboxError as e:
+        return ToolOutcome(f"Error: the command did not run. {e}", f"did not run: {e}", "error")
+    for event in result.network:
+        ctx.on_network(event)
     lines = result.output.splitlines()
     status = "ok" if result.exit_code == 0 else "error"
     summary = f"exit {result.exit_code} · {len(lines)} lines of output"
+    notes = "".join(f"\n[sandbox] {note}" for note in result.notes)
     return ToolOutcome(
-        f"exit code {result.exit_code}\n{result.output[-MAX_OUTPUT_CHARS:]}",
+        f"exit code {result.exit_code}\n{result.output[-MAX_OUTPUT_CHARS:]}{notes}",
         summary,
         status,
         content=result.output,
+        notes=result.notes,
     )
 
 

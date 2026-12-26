@@ -2,7 +2,7 @@
 
 Event types emitted:
     session_start, user_message, thinking, assistant_message, tool_call,
-    approval, running, tool_result, waiting, error, cancelled, turn_end, model_switched,
+    approval, running, network, tool_result, waiting, error, cancelled, turn_end, model_switched,
     conversation_reset, step_limit
 """
 
@@ -26,13 +26,20 @@ RATE_LIMIT_RETRIES = 5
 ErrorHandler = Callable[[ProviderError], str | None]  # return "retry" to try again
 
 
-def system_prompt(workdir: Path) -> str:
+def system_prompt(workdir: Path, sandboxed: bool = False) -> str:
+    sandbox = (
+        "Commands run in a sandbox. They can change the project and $TMPDIR, but not .git unless "
+        "the user allows it, and they have no network except for domains the user has allowed. "
+        "Lines that start with [sandbox] say what was refused. Do not try to get around it: tell "
+        "the user what is needed. Only the user can change the limits.\n"
+    )
     return (
         f"You are saicode, a coding agent working in the project folder: {workdir}\n"
         "Use the tools to inspect files before changing them. Prefer edit_file for small "
         "changes and write_file for new files. Run tests or commands to verify your work.\n"
         "Some files and commands are blocked by policy; if a tool says 'Not allowed', do not "
         "try to work around it, tell the user instead.\n"
+        f"{sandbox if sandboxed else ''}"
         "Be concise and professional. Use Markdown. Summarize what you changed at the end."
     )
 
@@ -54,6 +61,7 @@ class Agent:
     def __post_init__(self) -> None:
         self.ctx.on_running = self._on_running
         self.ctx.on_decision = self._on_decision
+        self.ctx.on_network = self._on_network
         self.chat = self._new_chat()
 
     def _on_running(self, command: str) -> None:
@@ -62,6 +70,9 @@ class Agent:
     def _on_decision(self, kind: str, answer: str, reason: str) -> None:
         self.bus.emit("approval", parent_id=self._call_id, kind=kind, answer=answer, reason=reason)
 
+    def _on_network(self, event: dict[str, Any]) -> None:
+        self.bus.emit("network", parent_id=self._call_id, **event)
+
     def _send_tool_results(self, results: list[ToolResult]) -> Reply:
         # self.chat is looked up on every call: after a quota error the retry
         # may run on a switched (fallback) model with a new chat.
@@ -69,7 +80,10 @@ class Agent:
 
     def _new_chat(self, history: Any = None):
         return self.provider.start_chat(
-            self.model, system_prompt(self.ctx.workdir), tools.specs(), history
+            self.model,
+            system_prompt(self.ctx.workdir, self.ctx.runner.isolated),
+            tools.specs(),
+            history,
         )
 
     # ---- session control ----------------------------------------------------
@@ -170,6 +184,7 @@ class Agent:
                     summary=outcome.summary,
                     output=outcome.output,
                     content=outcome.content,
+                    notes=outcome.notes,
                 )
                 results.append(ToolResult(call, outcome.output))
             reply = self._send(functools.partial(self._send_tool_results, results))

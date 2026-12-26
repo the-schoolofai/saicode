@@ -74,7 +74,7 @@ def make_app(project: Path, workdir: Path | None = None, user: str = "tester") -
         log=None,
         key_source="test",
         workdir=workdir or project,
-        runner_name="local",
+        runner=LocalRunner(),
     )
 
 
@@ -328,7 +328,7 @@ def test_the_last_moment_is_protected_too(project, monkeypatch):
     (project / "link").symlink_to(outside)
     monkeypatch.setattr(ctx.policy, "resolve", lambda path: project / "link")
     for before in (None, b"old"):
-        monkeypatch.setattr(tools, "_current", lambda target, before=before: before)
+        monkeypatch.setattr(tools, "_current", lambda ctx, target, before=before: before)
         with pytest.raises(OSError):
             tools._save(ctx, "link", project / "link", before, "x")
     assert outside.read_text() == "old"
@@ -336,7 +336,7 @@ def test_the_last_moment_is_protected_too(project, monkeypatch):
 
 def test_a_new_file_never_replaces_one_from_the_last_moment(project, monkeypatch):
     ctx = make_ctx(project)
-    monkeypatch.setattr(tools, "_current", lambda target: None)
+    monkeypatch.setattr(tools, "_current", lambda ctx, target: None)
     with pytest.raises(FileExistsError):
         tools._save(ctx, "app.py", (project / "app.py").resolve(), None, "x")
     assert (project / "app.py").read_text() == "print('hi')\n"
