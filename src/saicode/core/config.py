@@ -9,6 +9,8 @@ Layers are merged in this order (later wins):
 
 Security lists (``permissions.deny`` and ``permissions.deny_read``) are
 *unioned* across every layer, so no layer can remove a rule another added.
+Every known setting must have the same type as its default; a layer with a wrong
+type is refused, because merging it could replace a list instead of adding to it.
 
 A project config comes from the repository, so it is untrusted: its
 ``permissions.allow`` rules are ignored unless the user config sets
@@ -177,6 +179,28 @@ def _read_toml(path: Path) -> dict[str, Any]:
         raise ConfigError(f"Could not read {path}: {e}") from e
 
 
+def _type_name(value: Any) -> str:
+    names = {dict: "a table", list: "a list of strings", bool: "true or false", int: "a number"}
+    return names.get(type(value), "a string")
+
+
+def _check_types(data: dict, defaults: dict, path: Path, prefix: str = "") -> None:
+    """Refuse known settings whose type differs from the default. Unknown keys are ignored."""
+    for key, value in data.items():
+        if key not in defaults:
+            continue
+        expected = defaults[key]
+        dotted = f"{prefix}{key}"
+        # type() rather than isinstance(): true/false must not pass as a number.
+        ok = type(value) is type(expected)
+        if ok and isinstance(value, list):
+            ok = all(isinstance(item, str) for item in value)
+        if not ok:
+            raise ConfigError(f"{path}: '{dotted}' must be {_type_name(expected)}.")
+        if isinstance(value, dict):
+            _check_types(value, expected, path, f"{dotted}.")
+
+
 def _merge(base: dict, over: dict, layer: str, sources: dict, prefix: tuple = ()) -> None:
     for key, value in over.items():
         path = (*prefix, key)
@@ -214,6 +238,12 @@ def load_config(workdir: Path) -> Config:
     project = _read_toml(project_path)
     system_path = system_policy_path()
     system = _read_toml(system_path)
+    for layer_path, layer_data in (
+        (user_path, user),
+        (project_path, project),
+        (system_path, system),
+    ):
+        _check_types(layer_data, DEFAULTS, layer_path)
 
     trust_project = bool(
         system.get("permissions", {}).get(

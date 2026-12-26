@@ -50,7 +50,7 @@ def cmd_config(workdir: Path) -> None:
     from rich.markup import escape
 
     from saicode.core.config import ConfigError, load_config
-    from saicode.tui.app import console
+    from saicode.tui.app import console, visible
 
     try:
         config = load_config(workdir)
@@ -58,7 +58,9 @@ def cmd_config(workdir: Path) -> None:
         _fail("Configuration error", str(e))
     for key, value, source in config.flat():
         lock = " (locked)" if config.is_locked(key) else ""
-        console.print(f"{escape(key)} = {escape(repr(value))}  [grey50]# {source}{lock}[/]")
+        console.print(
+            f"{escape(visible(key))} = {escape(repr(value))}  [grey50]# {source}{lock}[/]"
+        )
 
 
 def run_interactive(workdir: Path, model_override: str | None) -> None:

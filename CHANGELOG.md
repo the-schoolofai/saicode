@@ -8,6 +8,17 @@ While the version is `0.x`, minor releases may contain breaking changes.
 
 ## [Unreleased]
 
+### Security
+
+- Config files with a wrong type for a known setting are refused. Before, a project
+  config could replace the protected-file and deny lists instead of adding to them.
+- A wildcard `allow` rule no longer matches a command that chains or redirects, such
+  as `git status; other-command`. Such commands ask for approval.
+- Protected files and deny rules ignore letter case, so `.ENV` is blocked like `.env`.
+- The approval screen wraps long lines, shows control and invisible characters instead
+  of obeying them, and says how many lines of a new file are hidden, with an option to
+  see them all.
+
 ## [0.3.0] - 2026-11-24
 
 First public release. Completes roadmap phase A1 (Foundation).

@@ -72,6 +72,7 @@ Rules that make the layers safe:
 - A project config comes from the repository, so its `permissions.allow`, `permissions.mode` and
   `permissions.allow_always` are ignored unless your user config sets `trust_project_permissions = true`
   (and the system policy does not forbid it).
+- Every setting must have the right type. A file with a wrong type is refused with an error.
 - A project config can never change `logging.*`, `identity.email` or `providers.allowed`, so a
   cloned repository cannot switch off or redirect your session log.
 
@@ -87,6 +88,11 @@ allow = ["run:git status*", "run:pytest*"]
 [identity]
 email = "you@example.com"
 ```
+
+A wildcard in an `allow` rule covers one command only. `git status; other-command` still asks,
+and so does any command with shell control syntax (`;`, `&`, `|`, `<`, `>`, a backtick, `$(` or a
+new line), unless a rule has exactly the same text or is `run:*`. Allowing a command such as
+`pytest` also allows the project code it runs.
 
 Example system policy (set by an administrator):
 
@@ -115,6 +121,7 @@ include_content = false
 | run commands | asks; dangerous patterns blocked |
 
 Rules use the form `run:<command glob>`, `write:<path glob>`, `read:<path glob>`.
+Rules that block ignore letter case (`.ENV` is treated like `.env`); `allow` rules do not.
 
 ## Session logs
 
