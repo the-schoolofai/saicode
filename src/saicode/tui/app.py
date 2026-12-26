@@ -24,6 +24,7 @@ from saicode.core.agent import Agent
 from saicode.core.config import Config
 from saicode.core.events import Event, EventBus, SessionLog
 from saicode.core.policy import Policy
+from saicode.core.private import open_private, private_dir
 from saicode.tools import ApprovalRequest
 
 ACCENT = "#7aa2f7"
@@ -183,6 +184,8 @@ def approver(req: ApprovalRequest) -> str:
     if hidden > 0:
         plural = "line is" if hidden == 1 else "lines are"
         console.print(Text(f"  {hidden} more {plural} not shown. Type v to see all.", style=WARN))
+    if req.warning:
+        console.print(Text(f"  {req.warning}", style=WARN))
     kind_name = "file changes" if req.kind == "write" else "commands"
     options = (
         "(y) yes  (n) no"
@@ -230,6 +233,19 @@ class App:
         self.runner_name = runner_name
         agent.on_error = self.handle_error
 
+    # ---- model ----------------------------------------------------------------
+
+    def model_is_locked(self) -> bool:
+        """True, with a message, if the system policy fixes the model."""
+        if not self.config.is_locked("model.name"):
+            return False
+        name = escape(str(self.config.get("model.name")))
+        notice(
+            "Model is set by your organization",
+            f"Your organization's policy fixes the model to {name}.",
+        )
+        return True
+
     # ---- errors ----------------------------------------------------------------
 
     def pick(self, candidates: list[str], prompt: str) -> str | None:
@@ -267,6 +283,8 @@ class App:
                 f"[{MUTED}]To use paid models: aistudio.google.com → API keys → Set up billing "
                 "for this key's project.[/]",
             )
+            if self.config.is_locked("model.name"):
+                return None  # another model is not the user's choice
             options = [m for m in self.config.get("model.fallbacks", []) if m != model]
             chosen = self.pick(options, "Switch to another model and retry?") if options else None
             if chosen:
@@ -459,6 +477,8 @@ class App:
                     marker = "●" if name == self.agent.model else " "
                     console.print(Text.assemble((f"  {marker} ", ACCENT), name))
             elif cmd == "/model":
+                if self.model_is_locked():
+                    return True
                 chosen = arg or self.pick(self.models(), "Choose a model")
                 if chosen:
                     self.agent.switch_model(chosen)
@@ -470,8 +490,9 @@ class App:
 
     def run(self) -> None:
         self.welcome()
-        history = Path.home() / ".saicode" / "history"
-        history.parent.mkdir(parents=True, exist_ok=True)
+        # tighten: folders from older versions could be read by other users.
+        history = private_dir(Path.home() / ".saicode", tighten=True) / "history"
+        open_private(history).close()
         session: PromptSession[str] = PromptSession(history=FileHistory(str(history)))
 
         def toolbar():

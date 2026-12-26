@@ -8,7 +8,35 @@ While the version is `0.x`, minor releases may contain breaking changes.
 
 ## [Unreleased]
 
+### Changed
+
+- Unknown settings in the user config and the system policy are refused with an error.
+  In a project config they are still ignored.
+- `SAICODE_SYSTEM_POLICY` is no longer read. The system policy has one fixed location.
+- Commands no longer receive `GEMINI_API_KEY` and `GOOGLE_API_KEY`.
+- A `deny_read` rule with a folder and a file, such as `private/key.txt`, now blocks a
+  command that has both names. Before, one of them was enough.
+
+### Added
+
+- The session log has an `approval` event for every decision about a change or a command.
+
 ### Security
+
+- A project config can only make `sandbox.required` and `ui.max_tool_steps` stricter, and
+  cannot change `sandbox.mode`.
+- Changes in `.git/` and `.saicode/` are asked about every time, also after "always" and
+  with an `allow` rule, because they can start programs or loosen rules.
+- `/model` and the quota menu obey a model that the system policy fixes. A policy file
+  that exists but cannot be read is an error on every Python version.
+- `deny` rules for commands look at each part of a command and at other spellings, such
+  as `true; sudo id`, `rm -fr /` and `git -C . push`. More shells are blocked after a pipe.
+- Many more secret files are protected by default (`.netrc`, `*.env`, `*.p12`, `*.tfstate`,
+  `.kube/`, `.git/config`, ...), and protected folders such as `secrets/` cannot be listed.
+- Session logs and the prompt history can be read only by the user. Likely secrets in
+  commands are hidden in the log, and unknown tool arguments are only counted.
+- Unknown values (`mode = "readonly"`) and malformed rules (`"git push*"` without `run:`)
+  are refused. Before, they silently had no effect.
 
 - Config files with a wrong type for a known setting are refused. Before, a project
   config could replace the protected-file and deny lists instead of adding to them.

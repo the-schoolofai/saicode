@@ -41,7 +41,10 @@ def test_deny_lists_are_unioned_not_replaced(project):
 
 
 def test_project_cannot_loosen_permissions_unless_trusted(project):
-    write(project / ".saicode" / "config.toml", '[permissions]\nmode = "auto"\nallow = ["run:*"]\n')
+    write(
+        project / ".saicode" / "config.toml",
+        '[permissions]\nmode = "read-only"\nallow = ["run:*"]\n',
+    )
     cfg = load_config(project)
     assert cfg.get("permissions.allow") == []
     assert cfg.get("permissions.mode") == "ask"

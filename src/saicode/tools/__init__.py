@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from saicode.ai.base import ToolSpec
-from saicode.core.policy import LIST, READ, RUN, WRITE, Decision, Policy
+from saicode.core.policy import LIST, READ, RUN, WRITE, Decision, Policy, Verdict
 from saicode.sandbox import Runner
 
 MAX_READ_CHARS = 100_000
@@ -29,6 +29,7 @@ class ApprovalRequest:
     detail: str  # a diff, new file content, or a command
     detail_format: str  # "diff", "file:<path>" or "shell"
     can_always: bool = True
+    warning: str = ""  # an extra risk the user should know before answering
 
 
 Approver = Callable[[ApprovalRequest], str]  # returns "yes", "no" or "always"
@@ -49,15 +50,25 @@ class ToolContext:
     runner: Runner
     approver: Approver
     on_running: Callable[[str], None] = lambda command: None
+    # Every decision about a change or a command, for the log: (kind, answer, reason)
+    on_decision: Callable[[str, str, str], None] = lambda kind, answer, reason: None
 
 
-def _ask(ctx: ToolContext, req: ApprovalRequest) -> bool:
-    req.can_always = ctx.policy.allow_always
+def _ask(ctx: ToolContext, req: ApprovalRequest, verdict: Verdict) -> bool:
+    req.warning = verdict.warning
+    req.can_always = ctx.policy.allow_always and not verdict.warning
     answer = ctx.approver(req)
+    ctx.on_decision(req.kind, answer, "answered by the user")
     if answer == "always":
-        ctx.policy.remember_always(req.kind)
+        if req.can_always:
+            ctx.policy.remember_always(req.kind)
         return True
     return answer == "yes"
+
+
+def _note_automatic(ctx: ToolContext, kind: str, verdict: Verdict) -> None:
+    if verdict.decision is Decision.ALLOW:
+        ctx.on_decision(kind, "automatic", verdict.reason)
 
 
 def _denied(reason: str) -> ToolOutcome:
@@ -130,8 +141,9 @@ def write_file(ctx: ToolContext, path: str, content: str) -> ToolOutcome:
             req = ApprovalRequest(WRITE, f"Overwrite {path}", detail or "(no changes)", "diff")
         else:
             req = ApprovalRequest(WRITE, f"Create {path}", content, f"file:{path}")
-        if not _ask(ctx, req):
+        if not _ask(ctx, req, verdict):
             return ToolOutcome("The user denied this write.", "denied by user", "denied")
+    _note_automatic(ctx, WRITE, verdict)
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(content, encoding="utf-8")
     return ToolOutcome(
@@ -159,9 +171,10 @@ def edit_file(ctx: ToolContext, path: str, old_text: str, new_text: str) -> Tool
     new_full = text.replace(old_text, new_text)
     diff = _diff(path, text, new_full)
     if verdict.decision is Decision.ASK and not _ask(
-        ctx, ApprovalRequest(WRITE, f"Edit {path}", diff, "diff")
+        ctx, ApprovalRequest(WRITE, f"Edit {path}", diff, "diff"), verdict
     ):
         return ToolOutcome("The user denied this edit.", "denied by user", "denied")
+    _note_automatic(ctx, WRITE, verdict)
     target.write_text(new_full, encoding="utf-8")
     return ToolOutcome(f"Edited {path}", "saved", content=diff)
 
@@ -171,9 +184,10 @@ def run_command(ctx: ToolContext, command: str) -> ToolOutcome:
     if verdict.decision is Decision.DENY:
         return _denied(verdict.reason)
     if verdict.decision is Decision.ASK and not _ask(
-        ctx, ApprovalRequest(RUN, "Run command", command, "shell")
+        ctx, ApprovalRequest(RUN, "Run command", command, "shell"), verdict
     ):
         return ToolOutcome("The user denied this command.", "denied by user", "denied")
+    _note_automatic(ctx, RUN, verdict)
     ctx.on_running(command)
     result = ctx.runner.run(command, ctx.workdir)
     lines = result.output.splitlines()
@@ -306,3 +320,17 @@ def describe(name: str, args: dict[str, Any]) -> tuple[str, str]:
     if entry is None:
         return (name, "")
     return entry[2](args)
+
+
+_CONTENT_ARGS = {"content", "old_text", "new_text"}
+
+
+def loggable_args(name: str, args: dict[str, Any]) -> dict[str, Any]:
+    """Arguments without file contents. Unknown names may hold anything: only count them."""
+    entry = TOOLS.get(name)
+    known = entry[0].parameters["properties"] if entry else {}
+    kept = {k: v for k, v in args.items() if k in known and k not in _CONTENT_ARGS}
+    unknown = sum(k not in known for k in args)
+    if unknown:
+        kept["unknown_arguments"] = unknown
+    return kept

@@ -17,6 +17,8 @@ from pathlib import Path
 from typing import Any
 
 from saicode import __version__
+from saicode.core.private import open_private, private_dir
+from saicode.core.redact import redact
 
 # Fields that may hold file contents or command output. Dropped from the
 # session log unless logging.include_content is true.
@@ -45,11 +47,11 @@ class Event:
 
     def to_record(self, include_content: bool) -> dict[str, Any]:
         record = asdict(self)
-        if not include_content:
-            record["data"] = {
-                k: (f"<{len(str(v))} chars omitted>" if k in CONTENT_FIELDS and v else v)
-                for k, v in self.data.items()
-            }
+        for k, v in self.data.items():
+            if k not in CONTENT_FIELDS:
+                record["data"][k] = redact(v)
+            elif v and not include_content:
+                record["data"][k] = f"<{len(str(v))} chars omitted>"
         return record
 
 
@@ -86,14 +88,14 @@ class EventBus:
 
 
 class SessionLog:
-    """Append-only JSONL file: one event per line."""
+    """Append-only JSONL file that only the user can read: one event per line."""
 
     def __init__(self, directory: Path, session_id: str, include_content: bool):
         day = datetime.now(UTC).strftime("%Y-%m-%d")
         self.path = directory.expanduser() / day / f"{session_id}.jsonl"
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        private_dir(self.path.parent, tighten=True)
         self.include_content = include_content
-        self._file = self.path.open("a", encoding="utf-8")
+        self._file = open_private(self.path)
 
     def __call__(self, event: Event) -> None:
         self._file.write(json.dumps(event.to_record(self.include_content), default=str) + "\n")
