@@ -7,6 +7,7 @@ they hand an ApprovalRequest to the approver the front end provides.
 from __future__ import annotations
 
 import difflib
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -63,6 +64,22 @@ def _denied(reason: str) -> ToolOutcome:
     return ToolOutcome(output=f"Not allowed: {reason}", summary=reason, status="denied")
 
 
+def _diff(path: str, old: str, new: str) -> str:
+    """Unified diff for the approval screen, always with one change per line.
+
+    Lines are split on newlines only, and a missing final newline is marked as git does.
+    Otherwise "-old" and "+new" would be joined and an added line would look removed.
+    """
+
+    def lines(text: str) -> list[str]:
+        return re.findall(r"[^\n]*\n|[^\n]+", text)
+
+    diff = difflib.unified_diff(lines(old), lines(new), fromfile=f"a/{path}", tofile=f"b/{path}")
+    return "".join(
+        line if line.endswith("\n") else f"{line}\n\\ No newline at end of file\n" for line in diff
+    )
+
+
 # ---- tools ------------------------------------------------------------------
 
 
@@ -109,14 +126,7 @@ def write_file(ctx: ToolContext, path: str, content: str) -> ToolOutcome:
     if verdict.decision is Decision.ASK:
         if exists:
             old = target.read_text(encoding="utf-8", errors="replace")
-            detail = "".join(
-                difflib.unified_diff(
-                    old.splitlines(True),
-                    content.splitlines(True),
-                    fromfile=f"a/{path}",
-                    tofile=f"b/{path}",
-                )
-            )
+            detail = _diff(path, old, content)
             req = ApprovalRequest(WRITE, f"Overwrite {path}", detail or "(no changes)", "diff")
         else:
             req = ApprovalRequest(WRITE, f"Create {path}", content, f"file:{path}")
@@ -147,14 +157,7 @@ def edit_file(ctx: ToolContext, path: str, old_text: str, new_text: str) -> Tool
             "error",
         )
     new_full = text.replace(old_text, new_text)
-    diff = "".join(
-        difflib.unified_diff(
-            text.splitlines(True),
-            new_full.splitlines(True),
-            fromfile=f"a/{path}",
-            tofile=f"b/{path}",
-        )
-    )
+    diff = _diff(path, text, new_full)
     if verdict.decision is Decision.ASK and not _ask(
         ctx, ApprovalRequest(WRITE, f"Edit {path}", diff, "diff")
     ):
