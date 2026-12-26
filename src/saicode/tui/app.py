@@ -25,6 +25,7 @@ from saicode.core.config import Config
 from saicode.core.events import Event, EventBus, SessionLog
 from saicode.core.policy import Policy
 from saicode.core.private import open_private, private_dir
+from saicode.sandbox import Runner, SandboxError, SandboxRunner
 from saicode.tools import ApprovalRequest
 
 ACCENT = "#7aa2f7"
@@ -144,6 +145,8 @@ class Renderer:
             if d["tool"] == "run_command" and d.get("content"):
                 for line in str(d["content"]).splitlines()[-8:]:
                     console.print(Text("    " + visible(line), style=MUTED))
+            for note in d.get("notes") or []:
+                console.print(Text("    sandbox: " + visible(note), style=WARN))
         elif t == "turn_end":
             console.print(
                 Text(f"  {d['tokens_in']:,} in · {d['tokens_out']:,} out (session)", style=MUTED)
@@ -185,6 +188,10 @@ def approver(req: ApprovalRequest) -> str:
     if hidden > 0:
         plural = "line is" if hidden == 1 else "lines are"
         console.print(Text(f"  {hidden} more {plural} not shown. Type v to see all.", style=WARN))
+    if req.note:
+        # Without a sandbox this is a warning; with one, it says what the answer means.
+        style = MUTED if req.note.startswith("Sandbox:") else WARN
+        console.print(Text(f"  {visible(req.note)}", style=style))
     if req.warning:
         console.print(Text(f"  {req.warning}", style=WARN))
     kind_name = "file changes" if req.kind == "write" else "commands"
@@ -224,7 +231,7 @@ class App:
         log: SessionLog | None,
         key_source: str,
         workdir: Path,
-        runner_name: str,
+        runner: Runner,
     ):
         self.config = config
         self.provider = provider
@@ -234,7 +241,7 @@ class App:
         self.log = log
         self.key_source = key_source
         self.workdir = workdir
-        self.runner_name = runner_name
+        self.runner = runner
         agent.on_error = self.handle_error
 
     # ---- model ----------------------------------------------------------------
@@ -341,6 +348,34 @@ class App:
                 "network": "offline",
             }.get(e.kind, f"error {e.code or ''}".strip()), ERR
 
+    def sandbox_line(self) -> Text:
+        if self.runner.isolated:
+            return Text(visible(self.runner.describe()))
+        return Text(visible(self.runner.warning or self.runner.describe()), style=WARN)
+
+    def sandbox_command(self, arg: str) -> None:
+        """/sandbox, /sandbox allow <domain>. Typed by the user; the model cannot call it."""
+        action, _, domain = arg.partition(" ")
+        if not arg:
+            console.print(Text("  ") + self.sandbox_line())
+        elif action != "allow" or not domain.strip():
+            console.print(Text("  use /sandbox or /sandbox allow <domain>", style=WARN))
+        elif not isinstance(self.runner, SandboxRunner):
+            console.print(Text("  commands do not run in a sandbox", style=WARN))
+        elif self.config.is_locked("sandbox.allowed_domains"):
+            notice(
+                "Domains are set by your organization",
+                "Your organization's policy fixes which domains commands can reach.",
+            )
+        else:
+            try:
+                self.runner.allow_domain(domain.strip())
+            except SandboxError as e:
+                console.print(Text(f"  {visible(e)}", style=ERR))
+                return
+            self.bus.emit("sandbox_changed", allowed_domain=domain.strip())
+            console.print(Text("  ") + self.sandbox_line())
+
     def welcome(self) -> None:
         console.clear()
         logo = Text()
@@ -358,6 +393,9 @@ class App:
             self.policy.mode
             + (" (set by your organization)" if self.config.is_locked("permissions.mode") else ""),
         )
+        info.add_row("commands", self.sandbox_line())
+        if self.runner.isolated and self.runner.warning:
+            info.add_row("warning", Text(visible(self.runner.warning), style=WARN))
         info.add_row("status", Text(status, style=style))
         tips = Text.assemble(
             ("/help", ACCENT),
@@ -398,6 +436,8 @@ class App:
             ("/models", "list available models"),
             ("/status", "session, log file, key and policy"),
             ("/config", "effective settings and where each comes from"),
+            ("/sandbox", "what commands can change and reach"),
+            ("/sandbox allow <domain>", "let commands reach a domain until you quit"),
             ("/clear", "start a new conversation"),
             ("/exit", "quit saicode"),
         ]:
@@ -427,7 +467,7 @@ class App:
             ("model", self.agent.model),
             ("api key", self.key_source),
             ("permissions", self.policy.mode),
-            ("commands run", f"{self.runner_name} (sandbox arrives in phase A2)"),
+            ("commands", self.sandbox_line().plain),
             ("session log", short_home(self.log.path) if self.log else "off"),
             ("config layers", layers),
         ):
@@ -479,6 +519,8 @@ class App:
                 self.show_status()
             elif cmd == "/config":
                 self.show_config()
+            elif cmd == "/sandbox":
+                self.sandbox_command(arg)
             elif cmd == "/clear":
                 self.agent.reset()
             elif cmd == "/models":

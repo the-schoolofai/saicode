@@ -120,7 +120,7 @@ def test_error_messages_with_brackets_do_not_break_the_screen(project):
         log=None,
         key_source="test",
         workdir=project,
-        runner_name="local",
+        runner=LocalRunner(),
     )
     for kind in ("permission", "network", "other", "not_found"):
         app.handle_error(ProviderError(kind, "bad value [/oops] at [x]", code=400))

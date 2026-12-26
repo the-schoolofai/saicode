@@ -8,8 +8,28 @@ While the version is `0.x`, minor releases may contain breaking changes.
 
 ## [Unreleased]
 
+### Sandbox (roadmap phase A2)
+
+- Commands run in a sandbox of the operating system on macOS (`sandbox-exec`) and Linux
+  (bubblewrap and a seccomp filter). They can change the project and a private temporary
+  folder, cannot see the home folder or protected files, and have no network.
+- `sandbox.allowed_domains` opens single domains through a proxy that checks the host name,
+  the address behind it and the server name of the encrypted connection.
+- Commands cannot change `.git`, `.saicode` or the settings of editors and coding agents, so
+  they cannot leave something that starts outside the sandbox later. `sandbox.git_write`
+  allows commits; hooks and git settings stay closed.
+- New settings in `[sandbox]`: `auto_allow`, `allowed_domains`, `denied_domains`,
+  `internal_domains`, `allow_localhost`, `git_write`, `read_paths`, `write_paths`, `pass_env`.
+  A project config cannot open anything with them.
+- New commands: `saicode sandbox` checks the sandbox, `/sandbox` shows it and
+  `/sandbox allow <domain>` opens a domain for the session.
+- The session log has a `network` event for every host a command asked for.
+
 ### Changed
 
+- `sandbox.mode` is `"auto"` by default. It was `"off"`, the only value.
+- If `sandbox.required` is true, commands are refused unless they really run in a sandbox.
+- Only the last 4 MB of each output stream of a command are kept.
 - Unknown settings in the user config and the system policy are refused with an error.
   In a project config they are still ignored.
 - `SAICODE_SYSTEM_POLICY` is no longer read. The system policy has one fixed location.
@@ -34,6 +54,8 @@ While the version is `0.x`, minor releases may contain breaking changes.
 
 ### Security
 
+- The file tools open every folder on the way to a file without following links. Before, a
+  program in the project could swap a folder for a link during a save.
 - A project config can only make `sandbox.required` and `ui.max_tool_steps` stricter, and
   cannot change `sandbox.mode`.
 - Changes in `.git/` and `.saicode/` are asked about every time, also after "always" and

@@ -1,9 +1,11 @@
-"""Command line entry point: `saicode`, `saicode login`, `saicode logout`, `saicode config`."""
+"""Command line entry point: `saicode`, `saicode login`, `saicode logout`, `saicode config`,
+`saicode sandbox`."""
 
 from __future__ import annotations
 
 import argparse
 import getpass
+import shlex
 import sys
 from pathlib import Path
 
@@ -63,6 +65,51 @@ def cmd_config(workdir: Path) -> None:
         )
 
 
+def cmd_sandbox(workdir: Path, words: list[str]) -> None:
+    """Check the sandbox, or run one command in it to see what it allows."""
+    from rich.text import Text
+
+    from saicode.core.config import ConfigError, load_config
+    from saicode.sandbox import SandboxError, create_runner
+    from saicode.sandbox.selftest import run_checks
+    from saicode.tui.app import ERR, OK, console, visible
+
+    try:
+        config = load_config(workdir)
+    except ConfigError as e:
+        _fail("Configuration error", str(e))
+    runner = create_runner(config, workdir)
+    try:
+        if not runner.isolated:
+            _fail("No sandbox", runner.warning or "sandbox.mode is off.")
+        if words:
+            result = runner.run(words[0] if len(words) == 1 else shlex.join(words), workdir)
+            console.print(Text(visible(result.output)), soft_wrap=True)
+            for note in result.notes:
+                console.print(Text(f"[sandbox] {visible(note)}", style=ERR), soft_wrap=True)
+            sys.exit(result.exit_code if 0 <= result.exit_code < 256 else 1)
+        console.print(Text(f"{runner.name}. {runner.describe()}\n"))
+        if runner.warning:
+            console.print(Text(f"  warning  {visible(runner.warning)}", style=ERR))
+        checks = run_checks(runner, workdir)
+        for check in checks:
+            console.print(
+                Text(
+                    f"  {'ok    ' if check.passed else 'FAILED'}  ",
+                    style=OK if check.passed else ERR,
+                )
+                + Text(check.name, style="default")
+            )
+            if check.detail:
+                console.print(Text(f"          {visible(check.detail)}"))
+        if not all(check.passed for check in checks):
+            _fail("The sandbox does not hold", "Do not rely on it on this computer.")
+    except SandboxError as e:
+        _fail("Sandbox error", str(e))
+    finally:
+        runner.close()
+
+
 def run_interactive(workdir: Path, model_override: str | None) -> None:
     from saicode.ai import MissingCredentials, ProviderNotAllowed, create_provider
     from saicode.core.agent import Agent
@@ -98,10 +145,7 @@ def run_interactive(workdir: Path, model_override: str | None) -> None:
     except ProviderNotAllowed as e:
         _fail("Provider not allowed", str(e))
 
-    try:
-        runner = create_runner(config.get("sandbox.mode", "off"))
-    except ValueError as e:
-        _fail("Sandbox not available", str(e))
+    runner = create_runner(config, workdir)
 
     _, key_source = get_api_key(provider.name)
     email = config.get("identity.email", "")
@@ -116,7 +160,7 @@ def run_interactive(workdir: Path, model_override: str | None) -> None:
         bus.subscribe(log)
     bus.subscribe(Renderer())
 
-    policy = Policy(config, workdir)
+    policy = Policy(config, workdir, sandboxed=runner.isolated)
     ctx = ToolContext(workdir=workdir, policy=policy, runner=runner, approver=approver)
     model = config.get("model.name")
     agent = Agent(
@@ -136,6 +180,9 @@ def run_interactive(workdir: Path, model_override: str | None) -> None:
             [f"{layer.name}:{layer.path}" if layer.path else layer.name for layer in config.layers],
             email,
         ),
+        sandbox=runner.name,
+        sandbox_mode=config.get("sandbox.mode"),
+        sandbox_warning=runner.warning or None,
     )
     app = App(
         config=config,
@@ -146,11 +193,12 @@ def run_interactive(workdir: Path, model_override: str | None) -> None:
         log=log,
         key_source=key_source,
         workdir=workdir,
-        runner_name=runner.name,
+        runner=runner,
     )
     try:
         app.run()
     finally:
+        runner.close()
         bus.emit("session_end", tokens_in=agent.tokens_in, tokens_out=agent.tokens_out)
         if log:
             log.close()
@@ -166,6 +214,8 @@ def main(argv: list[str] | None = None) -> None:
     p_logout = sub.add_parser("logout", help="remove a stored API key")
     p_logout.add_argument("provider", nargs="?", default="gemini")
     sub.add_parser("config", help="show effective settings and where each comes from")
+    p_sandbox = sub.add_parser("sandbox", help="check the sandbox, or run a command in it")
+    p_sandbox.add_argument("words", nargs=argparse.REMAINDER, metavar="command")
     args = parser.parse_args(argv)
 
     workdir = Path.cwd().resolve()
@@ -175,6 +225,8 @@ def main(argv: list[str] | None = None) -> None:
         cmd_logout(args.provider)
     elif args.command == "config":
         cmd_config(workdir)
+    elif args.command == "sandbox":
+        cmd_sandbox(workdir, args.words[1:] if args.words[:1] == ["--"] else args.words)
     else:
         run_interactive(workdir, args.model)
 
