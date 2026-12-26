@@ -165,7 +165,16 @@ def test_allow_rules_stay_case_sensitive(project):
 def screen(monkeypatch):
     """Capture the terminal, and answer approval questions from a list."""
     buffer = io.StringIO()
-    console = Console(file=buffer, width=80, highlight=False)
+    # Plain output whatever the environment says (CI sets FORCE_COLOR), so any escape
+    # character found in it came from the text under test and not from Rich's styling.
+    console = Console(
+        file=buffer,
+        width=80,
+        highlight=False,
+        force_terminal=False,
+        color_system=None,
+        legacy_windows=False,
+    )
     monkeypatch.setattr(app, "console", console)
 
     def approve(kind, detail, detail_format, answers=("n",)):
