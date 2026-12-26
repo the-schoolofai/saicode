@@ -7,10 +7,13 @@ so no other code changes when it arrives.
 
 from __future__ import annotations
 
+import os
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
+
+from saicode.core.credentials import key_variables
 
 
 @dataclass
@@ -27,6 +30,12 @@ class Runner(Protocol):
     def run(self, command: str, cwd: Path, timeout: int = 300) -> RunResult: ...
 
 
+def command_environment() -> dict[str, str]:
+    """The environment for commands: everything except saicode's own API keys."""
+    hidden = key_variables()
+    return {name: value for name, value in os.environ.items() if name.upper() not in hidden}
+
+
 class LocalRunner:
     """Runs commands directly on this computer. No isolation."""
 
@@ -40,6 +49,7 @@ class LocalRunner:
                 command,
                 shell=True,
                 cwd=cwd,
+                env=command_environment(),
                 capture_output=True,  # nosec B602
                 text=True,
                 timeout=timeout,

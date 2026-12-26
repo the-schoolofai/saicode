@@ -2,7 +2,7 @@
 
 Event types emitted:
     session_start, user_message, thinking, assistant_message, tool_call,
-    running, tool_result, waiting, error, cancelled, turn_end, model_switched,
+    approval, running, tool_result, waiting, error, cancelled, turn_end, model_switched,
     conversation_reset, step_limit
 """
 
@@ -48,13 +48,18 @@ class Agent:
     tokens_in: int = 0
     tokens_out: int = 0
     chat: Any = field(default=None, init=False)
+    _call_id: str | None = field(default=None, init=False)  # event of the current tool call
 
     def __post_init__(self) -> None:
         self.ctx.on_running = self._on_running
+        self.ctx.on_decision = self._on_decision
         self.chat = self._new_chat()
 
     def _on_running(self, command: str) -> None:
         self.bus.emit("running", command=command)
+
+    def _on_decision(self, kind: str, answer: str, reason: str) -> None:
+        self.bus.emit("approval", parent_id=self._call_id, kind=kind, answer=answer, reason=reason)
 
     def _send_tool_results(self, results: list[ToolResult]) -> Reply:
         # self.chat is looked up on every call: after a quota error the retry
@@ -140,12 +145,9 @@ class Agent:
                     tool=call.name,
                     action=action,
                     target=target,
-                    args={
-                        k: v
-                        for k, v in call.args.items()
-                        if k not in ("content", "old_text", "new_text")
-                    },
+                    args=tools.loggable_args(call.name, call.args),
                 )
+                self._call_id = evt.id
                 try:
                     outcome = tools.execute(self.ctx, call.name, call.args)
                 except KeyboardInterrupt:

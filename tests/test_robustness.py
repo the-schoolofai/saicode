@@ -63,7 +63,7 @@ def test_commands_touching_protected_files_are_denied(project, command):
     "command",
     [
         "python -c 'print({}.keys())'",
-        "cat .envrc",
+        "cat .environment",
         "grep -r keyboard src",
     ],
 )

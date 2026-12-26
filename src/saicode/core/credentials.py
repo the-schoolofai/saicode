@@ -16,6 +16,11 @@ ENV_VARS = {
 }
 
 
+def key_variables() -> set[str]:
+    """Environment variables that hold saicode's own API keys."""
+    return {name for names in ENV_VARS.values() for name in names}
+
+
 def _keyring():
     try:
         import keyring

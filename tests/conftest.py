@@ -1,17 +1,27 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
 
 from saicode.ai.base import Reply, ToolCall, ToolResult, Usage
+from saicode.core import config, credentials
 
 
 @pytest.fixture(autouse=True)
 def isolated_config(tmp_path, monkeypatch):
-    """Never read the real ~/.saicode or /etc/saicode during tests."""
+    """Never use the real settings, policy, API keys or keychain during tests."""
     monkeypatch.setenv("SAICODE_USER_CONFIG", str(tmp_path / "home" / "config.toml"))
+    # saicode itself ignores this variable: here it only tells the tests where to write.
     monkeypatch.setenv("SAICODE_SYSTEM_POLICY", str(tmp_path / "system" / "policy.toml"))
+    monkeypatch.setattr(
+        config, "system_policy_path", lambda: Path(os.environ["SAICODE_SYSTEM_POLICY"])
+    )
+    # Never use a real API key or open the real keychain.
+    monkeypatch.setattr(credentials, "_keyring", lambda: None)
+    for name in credentials.key_variables():
+        monkeypatch.delenv(name, raising=False)
     return tmp_path
 
 

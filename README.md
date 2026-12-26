@@ -72,9 +72,14 @@ Rules that make the layers safe:
 - A project config comes from the repository, so its `permissions.allow`, `permissions.mode` and
   `permissions.allow_always` are ignored unless your user config sets `trust_project_permissions = true`
   (and the system policy does not forbid it).
-- Every setting must have the right type. A file with a wrong type is refused with an error.
-- A project config can never change `logging.*`, `identity.email` or `providers.allowed`, so a
-  cloned repository cannot switch off or redirect your session log.
+- Every setting must have the right type and an allowed value, and every rule must have the right
+  form. A file with a mistake is refused with an error, so a misspelled policy never acts like no
+  policy. Unknown settings are refused too, except in a project config, where they are ignored.
+- A project config can never change `logging.*`, `identity.email`, `providers.allowed` or
+  `sandbox.mode`, so a cloned repository cannot switch off or redirect your session log.
+- A project config can only make `sandbox.required` and `ui.max_tool_steps` stricter.
+- The location of the system policy is fixed. If the file is there but cannot be read, saicode stops.
+- A model set by the system policy cannot be changed with `--model`, `/model` or the quota menu.
 
 Example user config:
 
@@ -115,19 +120,36 @@ include_content = false
 | Action | Default |
 | ------ | ------- |
 | list and read files | allowed |
-| protected files (`.env`, keys, `.ssh`, `secrets/`, ...) | always blocked |
+| protected files (`.env`, keys, `.ssh`, `secrets/`, `.netrc`, `*.tfstate`, ...) | always blocked |
 | anything outside the project folder | always blocked |
 | write or edit files | asks, with a diff |
+| change files in `.git/` or `.saicode/` | asks every time, even after "always" or with an `allow` rule |
 | run commands | asks; dangerous patterns blocked |
 
-Rules use the form `run:<command glob>`, `write:<path glob>`, `read:<path glob>`.
+`saicode config` shows the complete list of protected files (`permissions.deny_read`).
+
+Rules use the form `run:<command glob>`, `write:<path glob>`, `read:<path glob>`, `list:<folder glob>`.
 Rules that block ignore letter case (`.ENV` is treated like `.env`); `allow` rules do not.
+
+`deny` rules for commands also look at each part of a longer command and at other spellings, so
+`run:git push*` blocks `cd . && git push` and `git -C . push`. They catch mistakes; they are **not** a
+guarantee. A script, a variable or another program can still do the same thing.
+
+Commands do not receive `GEMINI_API_KEY` or `GOOGLE_API_KEY`. If your own tests need such a key, let
+them read it from somewhere else, or run them yourself.
 
 ## Session logs
 
 Every session is written to `~/.saicode/sessions/<date>/<session id>.jsonl`, one event per line,
 each with a session ID, turn ID, event ID, user and timestamp. File contents and command output are
 left out unless `logging.include_content = true`.
+
+- Only you can read the files (rights `0600`, folders `0700` on macOS and Linux).
+- Each decision about a change or a command is recorded as an `approval` event: `yes`, `no`, `always`
+  or `automatic`, with the rule that allowed it.
+- Likely secrets in commands, such as `API_KEY=...`, `--token ...` or known key formats, are replaced
+  with `<hidden>`. A secret that looks like an ordinary word cannot be recognized, so do not put
+  secrets in commands.
 
 ## Project layout
 
@@ -163,6 +185,8 @@ Maintainers: the release process is described in [RELEASING.md](https://github.c
 
 - Commands run without an OS sandbox (phase A2). Set `sandbox.required = true` to refuse commands until then.
 - Blocking protected files inside shell commands is best-effort text matching until the sandbox ships.
+- `deny` rules for commands are a safety net, not a guarantee, until the sandbox ships.
+- "Always" for file changes also covers code that your next test run or build will execute.
 - Gemini is the only provider (phase A3 adds more).
 
 ## Security
