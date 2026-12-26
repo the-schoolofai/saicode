@@ -9,12 +9,16 @@ Order of evaluation (first match wins):
     5. allow rule                  -> allow
     6. reads and listings          -> allow
     7. everything else             -> ask
+
+Rules that block (deny, deny_read) ignore letter case, because ".ENV" and ".env" are
+the same file on macOS and Windows. Rules that allow stay case-sensitive.
 """
 
 from __future__ import annotations
 
 import fnmatch
 import re
+import unicodedata
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path, PurePosixPath
@@ -45,16 +49,32 @@ def _glob(pattern: str, value: str) -> bool:
     return bool(pattern.startswith("**/") and fnmatch.fnmatchcase(value, pattern[3:]))
 
 
+def _fold(text: str) -> str:
+    """One spelling for names a case-insensitive file system treats as the same file."""
+    folded = unicodedata.normalize("NFD", text).casefold()
+    return unicodedata.normalize("NFC", folded)
+
+
+def _glob_any_case(pattern: str, value: str) -> bool:
+    return _glob(pattern, value) or _glob(_fold(pattern), _fold(value))
+
+
+# Shell syntax that can start another command or write to a file.
+_SHELL_CONTROL = re.compile(r"[;&|<>`\r\n]|\$\(")
+
 _WORD = "A-Za-z0-9_"
 
 
 def _literal_tokens(pattern: str) -> list[re.Pattern[str]]:
     """Plain words of a glob as regexes, e.g. '**/id_rsa*' -> id_rsa, '**/*.pem' -> .pem.
 
+    The regexes are for text that went through _fold.
+
     A word must stand on its own unless the glob has a wildcard right next to it,
     so '**/*.key' matches 'cat server.key' but not 'python -c "d.keys()"', and
     '**/id_rsa*' still matches 'id_rsa.pub'.
     """
+    pattern = _fold(pattern)
     tokens: list[re.Pattern[str]] = []
     for m in re.finditer(r"[^*?/\[\]]+", pattern):
         word = m.group(0)
@@ -100,17 +120,37 @@ class Policy:
         rel = self.relative(target)
         name = target.name
         for pattern in self.deny_read:
-            if _glob(pattern, rel) or _glob(pattern, name):
+            if _glob_any_case(pattern, rel) or _glob_any_case(pattern, name):
                 return pattern
         return None
 
     # ---- rules -------------------------------------------------------------
 
-    @staticmethod
-    def _rule_matches(rules: list[str], kind: str, value: str) -> str | None:
-        for rule in rules:
+    def _deny_rule(self, kind: str, value: str) -> str | None:
+        for rule in self.deny_rules:
+            rkind, _, pattern = rule.partition(":")
+            if rkind == kind and _glob_any_case(pattern, value):
+                return rule
+        return None
+
+    def _allow_rule(self, kind: str, value: str) -> str | None:
+        for rule in self.allow_rules:
             rkind, _, pattern = rule.partition(":")
             if rkind == kind and _glob(pattern, value):
+                return rule
+        return None
+
+    def _allow_command_rule(self, command: str) -> str | None:
+        """Like _allow_rule, but a wildcard never covers a second, chained command.
+
+        "run:git status*" must not allow "git status; rm -rf x". Commands with shell
+        control syntax need a rule with exactly the same text, or "run:*".
+        """
+        command = command.strip()
+        if not _SHELL_CONTROL.search(command):
+            return self._allow_rule(RUN, " ".join(command.split()))
+        for rule in self.allow_rules:
+            if rule in (f"{RUN}:{command}", f"{RUN}:*"):
                 return rule
         return None
 
@@ -124,12 +164,12 @@ class Policy:
         if protected:
             return Verdict(Decision.DENY, f"protected file (matches {protected})")
         rel = self.relative(target)
-        rule = self._rule_matches(self.deny_rules, kind, rel)
+        rule = self._deny_rule(kind, rel)
         if rule:
             return Verdict(Decision.DENY, f"blocked by rule {rule}")
         if kind == WRITE and self.mode == "read-only":
             return Verdict(Decision.DENY, "saicode is in read-only mode")
-        rule = self._rule_matches(self.allow_rules, kind, rel)
+        rule = self._allow_rule(kind, rel)
         if rule:
             return Verdict(Decision.ALLOW, f"allowed by rule {rule}")
         if kind in (READ, LIST):
@@ -140,21 +180,22 @@ class Policy:
 
     def check_command(self, command: str) -> Verdict:
         cmd = " ".join(command.split())
+        folded = _fold(cmd)
         for pattern in self.deny_read:
             for token in _literal_tokens(pattern):
-                found = token.search(cmd)
+                found = token.search(folded)
                 if found:
                     return Verdict(
                         Decision.DENY, f"command touches a protected file ({found.group(0)})"
                     )
-        rule = self._rule_matches(self.deny_rules, RUN, cmd)
+        rule = self._deny_rule(RUN, cmd)
         if rule:
             return Verdict(Decision.DENY, f"blocked by rule {rule}")
         if self.mode == "read-only":
             return Verdict(Decision.DENY, "saicode is in read-only mode")
         if self.sandbox_required and self.config.get("sandbox.mode", "off") == "off":
             return Verdict(Decision.DENY, "policy requires a sandbox and none is available")
-        rule = self._rule_matches(self.allow_rules, RUN, cmd)
+        rule = self._allow_command_rule(command)
         if rule:
             return Verdict(Decision.ALLOW, f"allowed by rule {rule}")
         if RUN in self.session_always:

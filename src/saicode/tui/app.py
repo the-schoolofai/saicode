@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+import unicodedata
 from pathlib import Path
 
 from prompt_toolkit import PromptSession
@@ -40,6 +42,8 @@ LOGO = r"""
 """
 GRADIENT = ["#7dcfff", "#7aa2f7", "#7aa2f7", "#9a8cf7", "#bb9af7", "#bb9af7"]
 
+PREVIEW_LINES = 60  # of a new file, before the user asks to see all of it
+
 console = Console(highlight=False)
 
 
@@ -48,10 +52,34 @@ def short_home(path: Path | str) -> str:
     return "~" + s[len(home) :] if s.startswith(home) else s
 
 
+# Terminal control characters (except tab and newline) and text-direction overrides.
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
+
+
+def _escaped(char: str) -> str:
+    code = ord(char)
+    return f"\\x{code:02x}" if code < 0x100 else f"\\u{code:04x}"
+
+
+def visible(text: object, strict: bool = False) -> str:
+    """Outside text that is safe to print: control characters are shown, not obeyed.
+
+    Without this, a command could erase itself from the approval screen. With strict,
+    every invisible character is shown too. That is right for approvals, but not for
+    prose, where some languages and emoji need zero-width characters.
+    """
+    shown = _CONTROL.sub(lambda m: _escaped(m.group()), str(text))
+    if strict:
+        shown = "".join(
+            _escaped(c) if unicodedata.category(c) in ("Cf", "Zl", "Zp") else c for c in shown
+        )
+    return shown
+
+
 def notice(title: str, body: str, style: str = WARN) -> None:
     console.print(
         Panel(
-            body,
+            visible(body),
             title=f"[bold {style}]{title}[/]",
             title_align="left",
             border_style=style,
@@ -94,11 +122,15 @@ class Renderer:
         self._stop()
         if t == "assistant_message":
             console.print()
-            console.print(Markdown(d["text"]))
+            console.print(Markdown(visible(d["text"])))
             console.print()
         elif t == "tool_call":
             console.print(
-                Text.assemble(("● ", ACCENT), (d["action"], "bold"), ("  " + str(d["target"]), ""))
+                Text.assemble(
+                    ("● ", ACCENT),
+                    (visible(d["action"], strict=True), "bold"),
+                    ("  " + visible(d["target"], strict=True), ""),
+                )
             )
         elif t == "tool_result":
             style = {"ok": MUTED, "denied": ERR, "error": ERR}.get(d["status"], MUTED)
@@ -106,10 +138,10 @@ class Renderer:
                 style = OK
             if d["tool"] == "run_command" and d["status"] == "ok":
                 style = OK
-            console.print(Text("  └ " + d["summary"], style=style))
+            console.print(Text("  └ " + visible(d["summary"]), style=style))
             if d["tool"] == "run_command" and d.get("content"):
                 for line in str(d["content"]).splitlines()[-8:]:
-                    console.print(Text("    " + line, style=MUTED))
+                    console.print(Text("    " + visible(line), style=MUTED))
         elif t == "turn_end":
             console.print(
                 Text(f"  {d['tokens_in']:,} in · {d['tokens_out']:,} out (session)", style=MUTED)
@@ -120,7 +152,9 @@ class Renderer:
             notice("Stopped", f"Reached the limit of {d['limit']} tool steps for one request.")
         elif t == "model_switched":
             console.print(
-                Text.assemble(("  model switched to ", MUTED), (d["new"], f"bold {ACCENT}"))
+                Text.assemble(
+                    ("  model switched to ", MUTED), (visible(d["new"]), f"bold {ACCENT}")
+                )
             )
         elif t == "conversation_reset":
             console.print(Text("  new conversation started", style=MUTED))
@@ -129,27 +163,40 @@ class Renderer:
 # ---- approvals -----------------------------------------------------------------
 
 
-def approver(req: ApprovalRequest) -> str:
-    if req.detail_format == "diff":
-        body = Syntax(req.detail, "diff", theme="ansi_dark")
-    elif req.detail_format.startswith("file:"):
-        path = req.detail_format[5:]
-        lines = req.detail.splitlines()
-        shown = "\n".join(lines[:60]) + ("\n..." if len(lines) > 60 else "")
-        body = Syntax(
-            shown, Syntax.guess_lexer(path, code=req.detail), theme="ansi_dark", line_numbers=True
-        )
-    else:
-        body = Syntax(req.detail, "bash", theme="ansi_dark")
+def _show_detail(detail: str, lexer: str, line_numbers: bool = False) -> None:
+    # word_wrap: a long line must never run past the edge, where nobody can see it.
+    body = Syntax(detail, lexer, theme="ansi_dark", line_numbers=line_numbers, word_wrap=True)
     console.print(Panel(body, border_style=MUTED, padding=(0, 1)))
+
+
+def approver(req: ApprovalRequest) -> str:
+    """Show exactly what will happen, then ask."""
+    detail = visible(req.detail, strict=True)
+    is_file = req.detail_format.startswith("file:")
+    if is_file:
+        lexer = Syntax.guess_lexer(req.detail_format[5:], code=detail)
+    else:
+        lexer = "diff" if req.detail_format == "diff" else "bash"
+    lines = detail.removesuffix("\n").split("\n")
+    hidden = len(lines) - PREVIEW_LINES if is_file else 0
+    _show_detail("\n".join(lines[:PREVIEW_LINES]) if hidden > 0 else detail, lexer, is_file)
+    if hidden > 0:
+        plural = "line is" if hidden == 1 else "lines are"
+        console.print(Text(f"  {hidden} more {plural} not shown. Type v to see all.", style=WARN))
     kind_name = "file changes" if req.kind == "write" else "commands"
-    options = "(y) yes  (n) no" + (f"  (a) always for {kind_name}" if req.can_always else "")
+    options = (
+        "(y) yes  (n) no"
+        + ("  (v) view all" if hidden > 0 else "")
+        + (f"  (a) always for {kind_name}" if req.can_always else "")
+    )
     while True:
         answer = console.input(f"  [bold]Allow?[/] [{MUTED}]{options}[/] ").strip().lower()
         if answer in ("y", "yes"):
             return "yes"
         if answer in ("n", "no", ""):
             return "no"
+        if answer in ("v", "view") and hidden > 0:
+            _show_detail(detail, lexer, is_file)
         if answer in ("a", "always") and req.can_always:
             console.print(Text(f"  {kind_name} auto-approved for this session", style=MUTED))
             return "always"
@@ -188,7 +235,7 @@ class App:
     def pick(self, candidates: list[str], prompt: str) -> str | None:
         table = Table(show_header=False, box=None, padding=(0, 2))
         for i, name in enumerate(candidates, 1):
-            table.add_row(f"[{ACCENT}]{i}[/]", name)
+            table.add_row(f"[{ACCENT}]{i}[/]", Text(visible(name)))
         console.print(table)
         choice = console.input(
             f"  [bold]{prompt}[/] [{MUTED}](number, Enter to cancel)[/] "
@@ -376,7 +423,7 @@ class App:
         for key, value, source in self.config.flat():
             shown = ", ".join(map(str, value)) if isinstance(value, list) else str(value)
             lock = " (locked)" if self.config.is_locked(key) else ""
-            table.add_row(key, shown or "-", source + lock)
+            table.add_row(Text(visible(key)), Text(visible(shown) or "-"), source + lock)
         console.print(
             Panel(
                 table,
