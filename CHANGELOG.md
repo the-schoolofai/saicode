@@ -14,12 +14,23 @@ While the version is `0.x`, minor releases may contain breaking changes.
   In a project config they are still ignored.
 - `SAICODE_SYSTEM_POLICY` is no longer read. The system policy has one fixed location.
 - Commands no longer receive `GEMINI_API_KEY` and `GOOGLE_API_KEY`.
+- Commands get no keyboard input. One that asks a question fails instead of waiting.
 - A `deny_read` rule with a folder and a file, such as `private/key.txt`, now blocks a
   command that has both names. Before, one of them was enough.
 
 ### Added
 
 - The session log has an `approval` event for every decision about a change or a command.
+
+### Fixed
+
+- The time limit and Ctrl-C stop every program a command started, not only the shell.
+- Editing or overwriting a file keeps its Windows line endings. Before, changing one word
+  changed every line. New files get `\n` on every system.
+- Unusual input no longer ends the session: null characters, arguments that are not text,
+  links in a circle, output that is not text, brackets in folder names, and Ctrl-C or
+  Ctrl-D during a wait or a question.
+- Short rate limits are retried 5 times and then reported. Before, retries never ended.
 
 ### Security
 
@@ -37,6 +48,10 @@ While the version is `0.x`, minor releases may contain breaking changes.
   commands are hidden in the log, and unknown tool arguments are only counted.
 - Unknown values (`mode = "readonly"`) and malformed rules (`"git push*"` without `run:`)
   are refused. Before, they silently had no effect.
+- A file or link that changes while saicode waits for your answer is not overwritten or
+  followed.
+- The published files are built with tools pinned in `uv.lock`, and are stored before any
+  other step runs.
 
 - Config files with a wrong type for a known setting are refused. Before, a project
   config could replace the protected-file and deny lists instead of adding to them.

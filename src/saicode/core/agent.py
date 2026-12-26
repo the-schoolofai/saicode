@@ -21,6 +21,7 @@ from saicode.core.events import EventBus, new_id
 
 MAX_AUTO_WAIT = 90
 SERVER_RETRIES = 3
+RATE_LIMIT_RETRIES = 5
 
 ErrorHandler = Callable[[ProviderError], str | None]  # return "retry" to try again
 
@@ -88,22 +89,28 @@ class Agent:
     # ---- the loop ------------------------------------------------------------
 
     def _send(self, fn: Callable[[], Reply]) -> Reply | None:
-        server_tries = 0
+        try:
+            return self._send_with_retries(fn)
+        except KeyboardInterrupt:  # during the request, a wait or a question
+            self.bus.emit("cancelled")
+            return None
+
+    def _send_with_retries(self, fn: Callable[[], Reply]) -> Reply | None:
+        server_tries = rate_limit_tries = 0
         while True:
             self.bus.emit("thinking", model=self.model)
             try:
                 return fn()
-            except KeyboardInterrupt:
-                self.bus.emit("cancelled")
-                return None
             except ProviderError as e:
                 if (
                     e.kind == "quota"
                     and not e.no_quota
                     and not e.daily
                     and e.retry_after is not None
-                    and e.retry_after <= MAX_AUTO_WAIT
+                    and 0 <= e.retry_after <= MAX_AUTO_WAIT
+                    and rate_limit_tries < RATE_LIMIT_RETRIES
                 ):
+                    rate_limit_tries += 1
                     self.bus.emit("waiting", seconds=e.retry_after, reason="rate limit")
                     self.sleep(e.retry_after + 1)
                     continue
@@ -117,6 +124,7 @@ class Agent:
                     "error", kind=e.kind, code=e.code, message=e.message[:500], model=self.model
                 )
                 if self.on_error(e) == "retry":
+                    server_tries = rate_limit_tries = 0
                     continue
                 return None
 
