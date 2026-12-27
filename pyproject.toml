@@ -74,6 +74,7 @@ packages = ["src/saicode"]
 include = [
     "src/saicode",
     "tests",
+    "docs",
     "README.md",
     "CHANGELOG.md",
     "SECURITY.md",

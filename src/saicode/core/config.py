@@ -7,8 +7,9 @@ Layers are merged in this order (later wins):
     3. project config   <project>/.saicode/config.toml
     4. system policy    set by an administrator, always wins (locked)
 
-Security lists (``permissions.deny`` and ``permissions.deny_read``) are
-*unioned* across every layer, so no layer can remove a rule another added.
+Security lists (``permissions.deny``, ``permissions.deny_read`` and
+``sandbox.denied_domains``) are *unioned* across every layer, so no layer can remove a
+rule another added.
 Every setting is checked when it is loaded (type, allowed values, rule format), and a
 layer with a mistake is refused: a misspelled policy must never act like no policy.
 Unknown settings are refused in the user config and the system policy. In a project
@@ -17,7 +18,7 @@ config they are ignored, because the repository may be written for a newer saico
 A project config comes from the repository, so it is untrusted: its
 ``permissions.allow`` rules are ignored unless the user config sets
 ``trust_project_permissions = true`` and the system policy does not forbid it.
-It can never change logging, identity, the provider allowlist or the sandbox mode
+It can never change logging, identity, the provider allowlist or what the sandbox opens
 (PROJECT_NEVER), and it can only make ``sandbox.required`` and ``ui.max_tool_steps``
 stricter.
 """
@@ -35,20 +36,27 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-UNION_KEYS = {("permissions", "deny"), ("permissions", "deny_read")}
+UNION_KEYS = {
+    ("permissions", "deny"),
+    ("permissions", "deny_read"),
+    ("sandbox", "denied_domains"),
+}
 
 # Settings a project config (which comes from the repository) can never change.
 PROJECT_NEVER: dict[str, tuple[str, ...]] = {
     "logging": ("sessions", "dir", "include_content"),
     "identity": ("email",),
     "providers": ("allowed",),
-    "sandbox": ("mode",),
+    "sandbox": (
+        *("mode", "auto_allow", "allowed_domains", "internal_domains", "allow_localhost"),
+        *("git_write", "read_paths", "write_paths", "pass_env"),
+    ),
 }
 
 # Settings that accept only certain values.
 CHOICES: dict[str, tuple[str, ...]] = {
     "permissions.mode": ("ask", "read-only"),
-    "sandbox.mode": ("off",),  # more arrive with the sandbox in phase A2
+    "sandbox.mode": ("auto", "workspace-write", "read-only", "off"),
 }
 
 _RULE = re.compile(r"(?:run|write|read|list):\S(?:.*\S)?", re.DOTALL)
@@ -156,10 +164,31 @@ DEFAULTS: dict[str, Any] = {
         "trust_project_permissions": False,
     },
     "sandbox": {
-        # "off" until the sandbox ships in phase A2.
-        "mode": "off",
-        # If true, commands are refused whenever no sandbox is available.
+        # "auto"            - like workspace-write; if this computer has no sandbox, continue
+        #                     without one and say so with every command (default)
+        # "workspace-write" - commands can change the project and a temporary folder
+        # "read-only"       - commands can change only a temporary folder
+        # "off"             - no sandbox
+        # Except with "auto" and "off", commands are refused if there is no sandbox.
+        "mode": "auto",
+        # If true, commands are refused whenever they would run without a sandbox.
         "required": False,
+        # If true, commands in the sandbox run without a question. Deny rules still apply.
+        "auto_allow": False,
+        # Hosts that commands may reach: "example.com", "*.example.com", "example.com:8443".
+        # Empty: no network. Data can be sent to every host in this list.
+        "allowed_domains": [],
+        "denied_domains": [],  # win over the allowed ones; combined across all layers
+        # Like allowed_domains, for company servers with a private address. No "*".
+        "internal_domains": [],
+        # macOS: may commands open ports and reach every program on this computer?
+        # On Linux commands have a localhost of their own and do not need this.
+        "allow_localhost": False,
+        # May commands change .git, for example to commit? Hooks and settings stay closed.
+        "git_write": False,
+        "read_paths": [],  # more folders that commands can read
+        "write_paths": [],  # more folders that commands can change
+        "pass_env": [],  # variables to pass on although they look like a password
     },
     "logging": {
         "sessions": True,
@@ -300,6 +329,7 @@ def _check_values(data: dict, path: Path) -> None:
             raise ConfigError(f"{path}: '{dotted}' must be {allowed}, not \"{value}\".")
     if values.get("ui.max_tool_steps", 1) < 1:
         raise ConfigError(f"{path}: 'ui.max_tool_steps' must be 1 or more.")
+    _check_sandbox(values, path)
     for dotted in ("permissions.allow", "permissions.deny"):
         for rule in values.get(dotted, []):
             if not _RULE.fullmatch(rule):
@@ -307,6 +337,23 @@ def _check_values(data: dict, path: Path) -> None:
                     f"{path}: '{dotted}' has the rule \"{rule}\", but a rule must look like "
                     '"run:git push*" and start with run:, write:, read: or list:.'
                 )
+
+
+def _check_sandbox(values: Config, path: Path) -> None:
+    from saicode.sandbox.domains import DomainPolicy
+
+    try:
+        DomainPolicy.parse(
+            values.get("sandbox.allowed_domains", []),
+            values.get("sandbox.denied_domains", []),
+            values.get("sandbox.internal_domains", []),
+        )
+    except ValueError as e:
+        raise ConfigError(f"{path}: 'sandbox': {e}.") from e
+    for key in ("read_paths", "write_paths"):
+        for text in values.get(f"sandbox.{key}", []):
+            if not (text.startswith("~/") or Path(text).is_absolute()):
+                raise ConfigError(f"{path}: 'sandbox.{key}' needs a full path, not \"{text}\".")
 
 
 def _check_names(data: dict, defaults: dict, path: Path, prefix: str = "") -> None:

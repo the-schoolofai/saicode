@@ -87,7 +87,7 @@ def make_app(project: Path) -> app.App:
         log=None,
         key_source="test",
         workdir=project,
-        runner_name="local",
+        runner=LocalRunner(),
     )
 
 
@@ -666,7 +666,7 @@ def test_log_records_a_refusal(project, tmp_path):
     [
         ('[permissions]\nmode = "readonly"\n', '\'permissions.mode\' must be "ask" or "read-only"'),
         ('[permissions]\nmode = "Read-Only"\n', "'permissions.mode' must be"),
-        ('[sandbox]\nmode = ""\n', "'sandbox.mode' must be \"off\""),
+        ('[sandbox]\nmode = ""\n', "'sandbox.mode' must be"),
         ("[ui]\nmax_tool_steps = 0\n", "must be 1 or more"),
         ('[permissions]\ndeny = ["git push*"]\n', "must look like"),
         ('[permissions]\ndeny = ["runs:git push*"]\n', "must look like"),

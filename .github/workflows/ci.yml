@@ -83,8 +83,20 @@ jobs:
       - name: Install dependencies
         run: uv sync --extra dev
 
+      # Ubuntu lets only programs with an AppArmor profile create user namespaces. This
+      # computer exists for one job, so the limit is switched off instead.
+      - name: Install the Linux sandbox
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
       - name: Run tests
         run: uv run pytest
+        env:
+          # Never skip the sandbox tests by accident on a system that has a sandbox.
+          SAICODE_REQUIRE_SANDBOX_TESTS: ${{ runner.os != 'Windows' && '1' || '' }}
 
   build:
     name: Build and verify package
