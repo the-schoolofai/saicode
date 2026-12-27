@@ -232,7 +232,8 @@ uv run mypy                  # type check
 `SAICODE_REQUIRE_SANDBOX_TESTS=1` to make that a failure.
 
 CI runs all of these on every push and pull request: Python 3.11 to 3.14 on Linux,
-and Python 3.11 and 3.14 on macOS and Windows. A pull request should keep every check green.
+and Python 3.11 and 3.14 on macOS and Windows. The tests also run inside WSL 2, sandbox included.
+A pull request should keep every check green.
 
 Maintainers: the release process is described in [RELEASING.md](https://github.com/the-schoolofai/saicode/blob/main/RELEASING.md).
 

@@ -98,11 +98,75 @@ jobs:
           # Never skip the sandbox tests by accident on a system that has a sandbox.
           SAICODE_REQUIRE_SANDBOX_TESTS: ${{ runner.os != 'Windows' && '1' || '' }}
 
+  # The README sends Windows users to WSL 2, so the sandbox is attacked there as well. The
+  # setup is the one of a user: a normal Ubuntu, bubblewrap from apt, Windows drives mounted.
+  test-wsl:
+    name: Test (WSL 2, Ubuntu 24.04)
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      # From the uv release page. Change it together with UV_VERSION.
+      UV_LINUX_SHA256: 1468ebd5a5541121837c5a2817b9972ba6090fa6caa3d142620850a47fb75154
+      SAICODE_REQUIRE_SANDBOX_TESTS: "1"
+      # The variables that Windows hands over to WSL; /p translates a path.
+      WSLENV: GITHUB_WORKSPACE/p:UV_VERSION:UV_LOCKED:UV_LINUX_SHA256:SAICODE_REQUIRE_SANDBOX_TESTS:FORCE_COLOR
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: Vampire/setup-wsl@4c48163d9f981914dd8caa0fc335fe19cca5bff4 # v7.2.0
+        with:
+          distribution: Ubuntu-24.04
+          wsl-version: "2"
+          wsl-shell-user: tester
+          additional-packages: bubblewrap ca-certificates curl git
+
+      - name: Check that this is WSL 2 and a normal user
+        shell: wsl-bash {0}
+        run: |
+          uname -r
+          uname -r | grep -q WSL2
+          test "$(id -u)" -ne 0
+
+      # A clone inside Linux: the files on the Windows drive may have Windows line endings.
+      - name: Install saicode
+        shell: wsl-bash {0}
+        run: |
+          cd ~
+          curl -fsSL --retry 3 -o uv.tar.gz "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-x86_64-unknown-linux-gnu.tar.gz"
+          echo "${UV_LINUX_SHA256}  uv.tar.gz" | sha256sum --check
+          mkdir -p ~/.local/bin
+          tar -xzf uv.tar.gz --strip-components=1 -C ~/.local/bin
+          git config --global --add safe.directory '*'
+          git clone --quiet "${GITHUB_WORKSPACE}" saicode
+          cd saicode
+          ~/.local/bin/uv sync --python 3.12 --extra dev
+
+      - name: Run tests
+        shell: wsl-bash {0}
+        run: |
+          cd ~/saicode
+          ~/.local/bin/uv run pytest -rs
+
+      - name: Check the sandbox in a Linux folder
+        shell: wsl-bash {0}
+        run: |
+          mkdir -p ~/project
+          cd ~/project
+          ~/saicode/.venv/bin/saicode sandbox
+
+      - name: Check the sandbox in a folder on the Windows drive
+        shell: wsl-bash {0}
+        run: |
+          cd "${GITHUB_WORKSPACE}"
+          ~/saicode/.venv/bin/saicode sandbox
+
   build:
     name: Build and verify package
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    needs: [lint, test]
+    needs: [lint, test, test-wsl]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
