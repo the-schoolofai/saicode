@@ -1,8 +1,9 @@
 from __future__ import annotations
 
-from google.genai import errors
+from google.genai import errors, types
 
-from saicode.ai.gemini import GeminiProvider, translate
+from saicode.ai.base import ToolCall, ToolResult
+from saicode.ai.gemini import GeminiChat, GeminiProvider, translate
 from saicode.tools import specs
 
 
@@ -48,3 +49,20 @@ def test_chat_builds_with_tool_schemas():
     assert provider.client._api_client._http_options.api_version == "v1beta"
     chat = provider.start_chat("gemini-3-flash-preview", "system", specs())
     assert chat is not None
+
+
+def test_tool_results_carry_the_id_of_their_call():
+    sent = []
+
+    class Chat:
+        def send_message(self, parts):
+            sent.extend(parts)
+            return types.GenerateContentResponse()
+
+    calls = [ToolCall("read_file", {"path": name}, id=name) for name in ("a", "b")]
+    calls.append(ToolCall("read_file", {"path": "c"}))  # older models give no id
+    GeminiChat(Chat()).send_tool_results([ToolResult(call, call.args["path"]) for call in calls])
+
+    responses = [part.function_response for part in sent]
+    assert [r.id for r in responses] == ["a", "b", None]
+    assert [r.response for r in responses] == [{"result": "a"}, {"result": "b"}, {"result": "c"}]

@@ -84,8 +84,13 @@ class GeminiChat:
             raise translate(e) from e
 
     def send_tool_results(self, results: list[ToolResult]) -> Reply:
+        # The id says which call a result belongs to, also when a tool was called twice.
         parts = [
-            types.Part.from_function_response(name=r.call.name, response={"result": r.output})
+            types.Part(
+                function_response=types.FunctionResponse(
+                    id=r.call.id, name=r.call.name, response={"result": r.output}
+                )
+            )
             for r in results
         ]
         try:
