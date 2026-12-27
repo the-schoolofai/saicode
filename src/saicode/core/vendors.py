@@ -40,8 +40,10 @@ _ALL = (
         "gemini",
         "Google Gemini",
         "gemini",
-        "gemini-3.1-pro-preview",
-        ("gemini-3-flash-preview", "gemini-3.1-flash-lite", "gemini-2.5-flash"),
+        # The default of saicode, so all of these work with a free key. The stronger
+        # gemini-4-neon and gemini-4-carbon need a paid one.
+        "gemini-helium",
+        ("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite"),
         env=("GEMINI_API_KEY", "GOOGLE_API_KEY"),
         key_url="https://aistudio.google.com/apikey",
     ),

@@ -22,6 +22,8 @@ the safety controls of 0.3.0. Everyone should upgrade; 0.3.x gets no more fixes.
 - **`SAICODE_SYSTEM_POLICY` is no longer read.** Move the policy to its fixed location, which is in
   the README.
 - **Commands no longer receive the API keys of providers**, such as `GEMINI_API_KEY`.
+- **The default model is now `gemini-helium`.** To keep the old one, set `model.name` to
+  `gemini-3.1-pro-preview`. With a free key, Google may use your code to improve its products.
 - **Administrators:** all providers are allowed by default. Set `providers.allowed` in the system
   policy to limit them.
 
@@ -29,6 +31,8 @@ the safety controls of 0.3.0. Everyone should upgrade; 0.3.x gets no more fixes.
 
 - New providers: Anthropic, OpenAI, xAI, Meta, Mistral AI, DeepSeek, NVIDIA, Qwen, GLM, MiniMax, Kimi,
   OpenRouter, Ollama and any server with an OpenAI-compatible API. Gemini stays the default.
+- The default model is `gemini-helium`, which has a free tier. It was `gemini-3.1-pro-preview`, which
+  has none. The models offered when a quota is used up are current ones with a free tier.
 - `--provider` chooses one for a session, `model.provider` for always. Each has its own first model.
 - `saicode providers` lists them. `saicode login` and `logout` take the name of a provider and
   use the one in your settings without it.
@@ -84,6 +88,7 @@ the safety controls of 0.3.0. Everyone should upgrade; 0.3.x gets no more fixes.
 - Unusual input no longer ends the session: null characters, arguments that are not text,
   links in a circle, output that is not text, brackets in folder names, and Ctrl-C or
   Ctrl-D during a wait or a question.
+- Gemini gets the ID of the call with each tool result, so two calls of one tool cannot be mixed up.
 - Short rate limits are retried 5 times and then reported. Before, retries never ended.
 - A session log that cannot be written is a clear error at the start, and a session that does not
   start leaves no temporary folder behind.

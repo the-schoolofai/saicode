@@ -79,6 +79,10 @@ base_url = "http://localhost:8000/v1"
 name = "the-model"
 ```
 
+- **The default is Gemini Helium**, because it codes well and works with a free key. **With a free key,
+  Google may use your code to improve its products.** For private code, use a key with billing or
+  another provider. For harder tasks, try `gemini-4-neon` or the first choice of `anthropic` or
+  `openai`; these are paid.
 - **Meta's open-weight models** (Muse Spark Open, Muse Glimmer) are not in Meta's own service. Use
   `openrouter`, whose first choice is one of them, or `ollama`.
 - **Ollama** gives models a short context by default, too short for an agent. Start it with a larger one,
@@ -95,7 +99,7 @@ name = "the-model"
 ```bash
 cd ~/your-project
 saicode
-saicode --model gemini-3-flash-preview
+saicode --model gemini-4-neon
 saicode --provider openai
 ```
 
@@ -149,7 +153,7 @@ Example user config:
 
 ```toml
 [model]
-name = "gemini-3-flash-preview"
+name = "gemini-4-neon"
 
 [permissions]
 allow = ["run:git status*", "run:pytest*"]
