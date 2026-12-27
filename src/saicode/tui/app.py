@@ -26,6 +26,7 @@ from saicode.core.config import Config
 from saicode.core.events import Event, EventBus, SessionLog
 from saicode.core.policy import Policy
 from saicode.core.private import open_private, private_dir
+from saicode.core.vendors import VENDORS
 from saicode.sandbox import Runner, SandboxError, SandboxRunner
 from saicode.tools import ApprovalRequest
 
@@ -280,12 +281,23 @@ class App:
         # Model names and API messages are outside text: escape them before using rich markup.
         model = escape(self.agent.model)
         detail = escape(e.message or "")
+        provider = self.provider.name
+        vendor = VENDORS.get(provider)
+        label = vendor.label if vendor else provider
         if e.kind == "quota":
+            hint = f"[{MUTED}]{detail[:300]}[/]"
+            if provider == "gemini":
+                hint = (
+                    f"[{MUTED}]To use paid models: aistudio.google.com → API keys → Set up billing "
+                    "for this key's project.[/]"
+                )
             if e.no_quota and e.free_tier:
                 reason = (
                     f"[bold]{model}[/] is not available on the Gemini API free tier.\n"
                     "Your API key's project has no billing attached, so this model has zero quota."
                 )
+            elif e.no_quota:
+                reason = f"Your {label} account has no credit or quota left for [bold]{model}[/]."
             elif e.daily:
                 reason = f"The daily quota for [bold]{model}[/] has been used up."
                 if e.retry_after:
@@ -293,12 +305,7 @@ class App:
                     reason += f" It resets in about {h}h {rem // 60}m."
             else:
                 reason = f"The quota for [bold]{model}[/] has been reached."
-            notice(
-                "Quota exceeded",
-                reason + "\n\n"
-                f"[{MUTED}]To use paid models: aistudio.google.com → API keys → Set up billing "
-                "for this key's project.[/]",
-            )
+            notice("Quota exceeded", f"{reason}\n\n{hint}")
             if self.config.is_locked("model.name"):
                 return None  # another model is not the user's choice
             options = [m for m in self.config.get("model.fallbacks", []) if m != self.agent.model]
@@ -310,8 +317,8 @@ class App:
         messages = {
             "auth": (
                 "Invalid API key",
-                "The provider rejected the API key.\n"
-                f"[{MUTED}]Run [bold]saicode login[/bold] to store a new key.[/]",
+                f"{label} rejected the API key.\n"
+                f"[{MUTED}]Run [bold]saicode login {provider}[/bold] to store a new key.[/]",
             ),
             "permission": (
                 "Permission denied",
@@ -322,10 +329,14 @@ class App:
                 f"[bold]{model}[/] is not available for this key.\n"
                 f"[{MUTED}]Type /model to choose one from the list.[/]",
             ),
+            "refused": (
+                "Request declined",
+                f"{detail[:300]}\n[{MUTED}]Nothing was added to the conversation. Say it "
+                "differently, or type /model to choose another model.[/]",
+            ),
             "network": (
                 "Connection problem",
-                "Could not reach the model service. Check your connection.\n"
-                f"[{MUTED}]{detail[:300]}[/]",
+                f"Could not reach {label}. Check your connection.\n[{MUTED}]{detail[:300]}[/]",
             ),
         }
         title, body = messages.get(
@@ -348,6 +359,13 @@ class App:
                 "permission": "permission denied for this key",
                 "network": "offline",
             }.get(e.kind, f"error {e.code or ''}".strip()), ERR
+
+    def receiver(self) -> str:
+        """Who gets the code: the provider, and the address if it is not the usual one."""
+        vendor = VENDORS.get(self.provider.name)
+        label = vendor.label if vendor else self.provider.name
+        address = self.config.get("model.base_url")
+        return f"{label} at {address}" if address else label
 
     def sandbox_line(self) -> Text:
         if self.runner.isolated:
@@ -387,7 +405,8 @@ class App:
         info.add_column(style=MUTED, justify="right")
         info.add_column()
         info.add_row("version", __version__)
-        info.add_row("model", Text(self.agent.model, style=f"bold {ACCENT}"))
+        info.add_row("provider", Text(visible(self.receiver())))
+        info.add_row("model", Text(visible(self.agent.model), style=f"bold {ACCENT}"))
         info.add_row("workspace", Text(visible(short_home(self.workdir))))
         info.add_row(
             "permissions",
@@ -464,7 +483,7 @@ class App:
         for name, value in (
             ("session", self.bus.session_id),
             ("user", self.bus.user),
-            ("provider", self.provider.name),
+            ("provider", self.receiver()),
             ("model", self.agent.model),
             ("api key", self.key_source),
             ("permissions", self.policy.mode),

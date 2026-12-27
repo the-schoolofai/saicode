@@ -2,8 +2,8 @@
 
 A terminal coding agent: small core, safe by default, built on enterprise-ready foundations.
 
-Version 0.3.0 completed roadmap phase **A1 (Foundation)**. Phase **A2 (Sandbox)** is in the
-unreleased version described here.
+Version 0.3.0 completed roadmap phase **A1 (Foundation)**. Phases **A2 (Sandbox)** and
+**A3 (Providers)** are in the unreleased version described here.
 
 > **Safety note.** saicode reads files, edits files and runs shell commands in your project.
 > It asks before every change and command. On macOS and Linux, commands also run in a
@@ -33,11 +33,62 @@ uv tool install .
 ## Store your API key (once)
 
 ```bash
-saicode login
+saicode login              # the provider in your settings, Gemini by default
+saicode login anthropic    # another one
 ```
 
-The key goes into the system keychain (macOS Keychain). You can also use the
-`GEMINI_API_KEY` environment variable; it takes priority over the keychain.
+The key goes into the system keychain (macOS Keychain). You can also use an environment
+variable; it takes priority over the keychain.
+
+## Providers
+
+`saicode providers` lists them and shows which have a key.
+
+| Provider | Service | Environment variable |
+| -------- | ------- | -------------------- |
+| `gemini` (default) | Google Gemini | `GEMINI_API_KEY` or `GOOGLE_API_KEY` |
+| `anthropic` | Anthropic (Claude) | `ANTHROPIC_API_KEY` |
+| `openai` | OpenAI | `OPENAI_API_KEY` |
+| `xai` | xAI (Grok) | `XAI_API_KEY` |
+| `meta` | Meta Model API (Muse) | `MODEL_API_KEY` |
+| `mistral` | Mistral AI | `MISTRAL_API_KEY` |
+| `deepseek` | DeepSeek | `DEEPSEEK_API_KEY` |
+| `nvidia` | NVIDIA (Nemotron and others) | `NVIDIA_API_KEY` |
+| `qwen` | Alibaba Cloud Model Studio, international | `DASHSCOPE_API_KEY` |
+| `glm` | Z.ai | `ZAI_API_KEY` |
+| `minimax` | MiniMax, international | `MINIMAX_API_KEY` |
+| `kimi` | Moonshot AI, international | `MOONSHOT_API_KEY` |
+| `openrouter` | OpenRouter, models of many companies | `OPENROUTER_API_KEY` |
+| `ollama` | models on this computer | none |
+| `openai-compatible` | your own server (vLLM, LM Studio, llama.cpp, ...) | `SAICODE_API_KEY`, if it needs one |
+
+Choose one for a session with `--provider`, or for always in `~/.saicode/config.toml`:
+
+```toml
+[model]
+provider = "anthropic"
+name = "claude-sonnet-5-6"     # optional: each provider has a first choice
+```
+
+Your own server:
+
+```toml
+[model]
+provider = "openai-compatible"
+base_url = "http://localhost:8000/v1"
+name = "the-model"
+```
+
+- **Meta's open-weight models** (Muse Spark Open, Muse Glimmer) are not in Meta's own service. Use
+  `openrouter`, whose first choice is one of them, or `ollama`.
+- **Ollama** gives models a short context by default, too short for an agent. Start it with a larger one,
+  for example `OLLAMA_CONTEXT_LENGTH=65536 ollama serve`, and use a model that can call tools.
+- `base_url` also changes the address of the other providers, except Gemini, for example for another
+  region or a coding plan. **Your key and your code go to that address.** `http://` is only accepted for
+  this computer and private IP addresses.
+- OpenAI, xAI and Meta are asked not to store the conversation (`store = false`). What a provider does
+  with your data is otherwise up to its terms.
+- The provider is chosen when saicode starts; `/model` changes the model within it.
 
 ## Use
 
@@ -45,6 +96,7 @@ The key goes into the system keychain (macOS Keychain). You can also use the
 cd ~/your-project
 saicode
 saicode --model gemini-3-flash-preview
+saicode --provider openai
 ```
 
 Inside saicode: `/help`, `/model`, `/models`, `/status`, `/config`, `/sandbox`, `/clear`, `/exit`.
@@ -54,6 +106,7 @@ Other commands:
 ```bash
 saicode config      # effective settings and where each one comes from
 saicode logout      # remove the stored key
+saicode providers   # model providers and which have a key
 saicode sandbox     # check that the sandbox works on this computer
 saicode --version
 ```
@@ -79,12 +132,18 @@ Rules that make the layers safe:
 - Every setting must have the right type and an allowed value, and every rule must have the right
   form. A file with a mistake is refused with an error, so a misspelled policy never acts like no
   policy. Unknown settings are refused too, except in a project config, where they are ignored.
-- A project config can never change `logging.*`, `identity.email`, `providers.allowed` or anything
-  that opens the sandbox, so a cloned repository cannot redirect your session log or free itself.
+- A project config can never change `logging.*`, `identity.email`, `providers.allowed`,
+  `model.provider`, `model.base_url` or anything that opens the sandbox, so a cloned repository cannot
+  redirect your code or your session log, or free itself.
+- A project config can choose a model of the provider you use. With `openrouter`, `ollama`, `meta` and
+  `openai-compatible` it cannot, because the model name there also decides who gets your code, or
+  on what terms.
+- Without `openai-compatible` in `providers.allowed`, only the system policy can set `model.base_url`.
 - A project config can only make `sandbox.required` and `ui.max_tool_steps` stricter, and add
   `sandbox.denied_domains`.
 - The location of the system policy is fixed. If the file is there but cannot be read, saicode stops.
 - A model set by the system policy cannot be changed with `--model`, `/model` or the quota menu.
+  Set `model.provider` with it; without one, `gemini` is meant.
 
 Example user config:
 
@@ -108,7 +167,7 @@ Example system policy (set by an administrator):
 
 ```toml
 [providers]
-allowed = ["gemini"]
+allowed = ["gemini", "anthropic"]    # default: all of them
 
 [permissions]
 mode = "ask"               # or "read-only"
@@ -148,8 +207,9 @@ guarantee. A script, a variable or another program can still do the same thing.
 Commands get no keyboard input, so use options such as `--yes` for programs that ask questions. After
 5 minutes a command is stopped, together with every program it started.
 
-Commands do not receive `GEMINI_API_KEY` or `GOOGLE_API_KEY`. If your own tests need such a key, let
-them read it from somewhere else, or run them yourself.
+Commands do not receive the environment variables in the table of [providers](#providers), such as
+`OPENAI_API_KEY`, not even with `sandbox.pass_env`. If your own tests need such a key, let them read it
+from another variable or run them yourself.
 
 ## Sandbox
 
@@ -207,7 +267,7 @@ left out unless `logging.include_content = true`.
 
 ```
 src/saicode/
-  ai/        providers behind one interface (Gemini today), provider allowlist
+  ai/        providers behind one interface (Gemini, Anthropic, OpenAI protocol), allowlist
   core/      config layers, policy engine, events and session log, credentials, agent loop
   tools/     list, read, write, edit, run - each checks the policy first
   sandbox/   runs commands: macOS and Linux sandbox, network proxy
@@ -251,7 +311,9 @@ Maintainers: the release process is described in [RELEASING.md](https://github.c
 - On macOS, the system now and then refuses a program's first connection to an allowed domain (6 of
   about 3,600 in our measurements). Run the command again.
 - "Always" for file changes also covers code that your next test run or build will execute.
-- Gemini is the only provider (phase A3 adds more).
+- The adapters for Anthropic and the OpenAI protocol are tested against a local server that imitates the
+  APIs. First model names change often: if one is gone, choose another with `/model`.
+- Answers appear when they are complete, not word by word.
 
 ## Security
 

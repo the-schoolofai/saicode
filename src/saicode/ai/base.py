@@ -42,7 +42,8 @@ class Reply:
 class ProviderError(Exception):
     """A provider failure, translated into kinds the core understands.
 
-    kind: "quota" | "auth" | "permission" | "not_found" | "server" | "network" | "other"
+    kind: "quota" | "auth" | "permission" | "not_found" | "server" | "network"
+    | "refused" | "other"
     """
 
     def __init__(
