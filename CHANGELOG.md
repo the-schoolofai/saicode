@@ -8,6 +8,23 @@ While the version is `0.x`, minor releases may contain breaking changes.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-27
+
+Completes the roadmap phases A2 (Sandbox) and A3 (Providers), and closes several ways around
+the safety controls of 0.3.0. Everyone should upgrade; 0.3.x gets no more fixes.
+
+### Upgrading from 0.3.0
+
+- **Commands run in a sandbox by default** on macOS and Linux, without network. Open what your
+  project needs in `[sandbox]`, for example with `allowed_domains`. Linux needs bubblewrap; without
+  it, commands run without a sandbox and every question says so. On Windows, use WSL 2.
+- **Unknown settings are errors** in the user config and the system policy. Correct or remove them.
+- **`SAICODE_SYSTEM_POLICY` is no longer read.** Move the policy to its fixed location, which is in
+  the README.
+- **Commands no longer receive the API keys of providers**, such as `GEMINI_API_KEY`.
+- **Administrators:** all providers are allowed by default. Set `providers.allowed` in the system
+  policy to limit them.
+
 ### Providers (roadmap phase A3)
 
 - New providers: Anthropic, OpenAI, xAI, Meta, Mistral AI, DeepSeek, NVIDIA, Qwen, GLM, MiniMax, Kimi,
@@ -133,5 +150,6 @@ First public release. Completes roadmap phase A1 (Foundation).
 - A project config (which comes from the repository) cannot loosen permissions,
   mark itself as trusted, or change logging, identity or the provider allowlist.
 
-[Unreleased]: https://github.com/the-schoolofai/saicode/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/the-schoolofai/saicode/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/the-schoolofai/saicode/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/the-schoolofai/saicode/releases/tag/v0.3.0

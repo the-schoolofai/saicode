@@ -2,8 +2,8 @@
 
 A terminal coding agent: small core, safe by default, built on enterprise-ready foundations.
 
-Version 0.3.0 completed roadmap phase **A1 (Foundation)**. Phases **A2 (Sandbox)** and
-**A3 (Providers)** are in the unreleased version described here.
+Version 0.4.0 completes the roadmap phases **A2 (Sandbox)** and **A3 (Providers)**, after
+**A1 (Foundation)** in 0.3.0.
 
 > **Safety note.** saicode reads files, edits files and runs shell commands in your project.
 > It asks before every change and command. On macOS and Linux, commands also run in a
