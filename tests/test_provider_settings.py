@@ -34,7 +34,10 @@ def repo(project: Path, text: str) -> None:
 
 @pytest.fixture
 def screen(monkeypatch):
-    console = Console(file=io.StringIO(), width=200)
+    # Plain output whatever the environment says: CI sets FORCE_COLOR.
+    console = Console(
+        file=io.StringIO(), width=200, force_terminal=False, color_system=None, legacy_windows=False
+    )
     monkeypatch.setattr(app_module, "console", console)
     return console.file
 
