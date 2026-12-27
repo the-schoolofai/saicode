@@ -216,7 +216,10 @@ def test_nobody_can_read_the_environment_of_saicode(repo):
     wait = "open('ready', 'w').close(); import time; time.sleep(60)"
     try:
         assert visible(start("-c", wait))  # the way to read it works
-        assert not visible(start("-m", "saicode", "sandbox", "echo > ready; sleep 60"))
+        until_stop = "echo > ready; while [ ! -e stop ]; do sleep 0.1; done"
+        assert not visible(start("-m", "saicode", "sandbox", until_stop))
+        write(repo / "stop", "")
+        assert started[-1].wait(timeout=30) == 0  # saicode ends normally and removes its folder
     finally:
         for process in started:
             process.kill()

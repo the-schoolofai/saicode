@@ -8,11 +8,18 @@ import getpass
 import shlex
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING, NoReturn
 
 from saicode import __version__
 
+if TYPE_CHECKING:
+    from saicode.ai.base import Provider
+    from saicode.core.config import Config
+    from saicode.core.events import EventBus, SessionLog
+    from saicode.sandbox import Runner
 
-def _fail(title: str, body: str) -> None:
+
+def _fail(title: str, body: str) -> NoReturn:
     from rich.markup import escape
 
     from saicode.tui.app import ERR, notice
@@ -112,14 +119,9 @@ def cmd_sandbox(workdir: Path, words: list[str]) -> None:
 
 def run_interactive(workdir: Path, model_override: str | None) -> None:
     from saicode.ai import MissingCredentials, ProviderNotAllowed, create_provider
-    from saicode.core.agent import Agent
     from saicode.core.config import ConfigError, load_config
-    from saicode.core.credentials import get_api_key
-    from saicode.core.events import EventBus, SessionLog, session_metadata
-    from saicode.core.policy import Policy
+    from saicode.core.events import EventBus, SessionLog
     from saicode.sandbox import create_runner
-    from saicode.tools import ToolContext
-    from saicode.tui.app import App, Renderer, approver
 
     try:
         config = load_config(workdir)
@@ -145,19 +147,46 @@ def run_interactive(workdir: Path, model_override: str | None) -> None:
     except ProviderNotAllowed as e:
         _fail("Provider not allowed", str(e))
 
-    runner = create_runner(config, workdir)
-
-    _, key_source = get_api_key(provider.name)
-    email = config.get("identity.email", "")
-    bus = EventBus(user=email or getpass.getuser())
+    bus = EventBus(user=config.get("identity.email", "") or getpass.getuser())
     log = None
     if config.get("logging.sessions", True):
-        log = SessionLog(
-            Path(config.get("logging.dir")),
-            bus.session_id,
-            bool(config.get("logging.include_content", False)),
-        )
+        try:
+            log = SessionLog(
+                Path(config.get("logging.dir")),
+                bus.session_id,
+                bool(config.get("logging.include_content", False)),
+            )
+        except OSError as e:
+            _fail("The session log cannot be written", f"{e}\n\nCheck the setting logging.dir.")
         bus.subscribe(log)
+
+    runner = None
+    try:
+        runner = create_runner(config, workdir)
+        _run_session(config, provider, runner, bus, log, workdir)
+    finally:  # also if the session never started
+        if runner:
+            runner.close()
+        if log:
+            log.close()
+
+
+def _run_session(
+    config: Config,
+    provider: Provider,
+    runner: Runner,
+    bus: EventBus,
+    log: SessionLog | None,
+    workdir: Path,
+) -> None:
+    from saicode.core.agent import Agent
+    from saicode.core.credentials import get_api_key
+    from saicode.core.events import session_metadata
+    from saicode.core.policy import Policy
+    from saicode.tools import ToolContext
+    from saicode.tui.app import App, Renderer, approver
+
+    _, key_source = get_api_key(provider.name)
     bus.subscribe(Renderer())
 
     policy = Policy(config, workdir, sandboxed=runner.isolated)
@@ -178,7 +207,7 @@ def run_interactive(workdir: Path, model_override: str | None) -> None:
             model,
             provider.name,
             [f"{layer.name}:{layer.path}" if layer.path else layer.name for layer in config.layers],
-            email,
+            config.get("identity.email", ""),
         ),
         sandbox=runner.name,
         sandbox_mode=config.get("sandbox.mode"),
@@ -198,10 +227,7 @@ def run_interactive(workdir: Path, model_override: str | None) -> None:
     try:
         app.run()
     finally:
-        runner.close()
         bus.emit("session_end", tokens_in=agent.tokens_in, tokens_out=agent.tokens_out)
-        if log:
-            log.close()
 
 
 def main(argv: list[str] | None = None) -> None:

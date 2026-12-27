@@ -13,8 +13,8 @@ from saicode.ai.base import ProviderError, Reply, ToolCall, ToolResult, ToolSpec
 
 def _retry_delay(e: errors.APIError) -> int | None:
     try:
-        details = (e.details or {}).get("error", {}).get("details", [])
-        for d in details:
+        body = e.details if isinstance(e.details, dict) else {}
+        for d in body.get("error", {}).get("details", []):
             if "retryDelay" in d:
                 return int(float(str(d["retryDelay"]).rstrip("s")))
     except Exception:

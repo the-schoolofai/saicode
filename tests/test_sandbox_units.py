@@ -13,6 +13,7 @@ import socket
 import ssl
 import struct
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -21,6 +22,7 @@ import pytest
 
 from conftest import FakeProvider, reply, write
 from saicode import sandbox, tools
+from saicode.cli.main import cmd_sandbox
 from saicode.core.agent import Agent
 from saicode.core.config import DEFAULTS, ConfigError, load_config
 from saicode.core.events import EventBus
@@ -789,6 +791,45 @@ def test_a_demanded_sandbox_never_falls_back(project, monkeypatch, text):
     ctx = tools.ToolContext(project, policy, runner, lambda req: "yes")
     outcome = tools.execute(ctx, "run_command", {"command": "echo x > made"})
     assert outcome.status in ("denied", "error") and not (project / "made").exists()
+
+
+@pytest.fixture
+def on_windows(monkeypatch):
+    """Nothing is replaced on a real Windows. Other systems only say that they are one."""
+    monkeypatch.setattr(sys, "platform", "win32")
+
+
+def test_windows_continues_with_a_warning(project, on_windows):
+    config = load_config(project)
+    runner = create_runner(config, project)
+    assert isinstance(runner, LocalRunner) and not runner.isolated
+    assert "no sandbox" in runner.warning and "WSL 2" in runner.warning
+    asked = []
+    policy = Policy(config, project, sandboxed=runner.isolated)
+    ctx = tools.ToolContext(project, policy, runner, lambda req: asked.append(req) or "yes")
+    outcome = tools.execute(ctx, "run_command", {"command": "echo started"})
+    assert outcome.status == "ok" and "started" in outcome.output
+    assert len(asked) == 1 and "No sandbox" in asked[0].note
+
+
+@pytest.mark.parametrize(
+    "text", ['mode = "workspace-write"', 'mode = "read-only"', "required = true"]
+)
+def test_windows_refuses_commands_if_a_sandbox_is_demanded(project, on_windows, text):
+    user_config(f"[sandbox]\n{text}\n")
+    runner = create_runner(load_config(project), project)
+    assert isinstance(runner, RefusingRunner) and "WSL 2" in runner.warning
+    with pytest.raises(SandboxError):
+        runner.run("echo x > made", project)
+    assert not (project / "made").exists()
+
+
+def test_the_sandbox_check_fails_on_windows(project, on_windows, capsys):
+    """It must never look as if the check had passed."""
+    with pytest.raises(SystemExit) as stopped:
+        cmd_sandbox(project, [])
+    assert stopped.value.code == 1
+    assert "No sandbox" in capsys.readouterr().out
 
 
 def test_required_is_checked_against_the_runner_itself(project):

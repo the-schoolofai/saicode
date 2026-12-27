@@ -7,6 +7,7 @@ import unicodedata
 from pathlib import Path
 
 from prompt_toolkit import PromptSession
+from prompt_toolkit.formatted_text import StyleAndTextTuples
 from prompt_toolkit.history import FileHistory
 from rich.console import Console, Group
 from rich.markdown import Markdown
@@ -548,7 +549,7 @@ class App:
         open_private(history).close()
         session: PromptSession[str] = PromptSession(history=FileHistory(str(history)))
 
-        def toolbar():
+        def toolbar() -> StyleAndTextTuples:
             return [
                 (
                     "class:bottom-toolbar",

@@ -18,6 +18,7 @@ from rich.console import Console
 from conftest import FakeProvider, reply, write
 from saicode import tools
 from saicode.ai.base import ProviderError
+from saicode.cli.main import run_interactive
 from saicode.core import agent as agent_module
 from saicode.core.agent import Agent
 from saicode.core.config import load_config
@@ -440,3 +441,56 @@ def test_nothing_runs_between_the_build_and_the_upload():
     text = workflow.read_text(encoding="utf-8")
     between = text[text.index("run: uv build") : text.index("uses: actions/upload-artifact")]
     assert between.count("run:") == 1
+
+
+# ---- a session that cannot start --------------------------------------------------------
+
+
+@pytest.fixture
+def opened(monkeypatch):
+    """Every runner and log that a session opens, with a provider that needs no key."""
+    from saicode import ai, sandbox
+    from saicode.core import events
+
+    class Runner(LocalRunner):
+        closed = False
+
+        def close(self):
+            self.closed = True
+
+    found = []
+
+    def keep(item):
+        found.append(item)
+        return item
+
+    log = events.SessionLog
+    monkeypatch.setattr(ai, "create_provider", lambda config: FakeProvider([]))
+    monkeypatch.setattr(sandbox, "create_runner", lambda *args: keep(Runner()))
+    monkeypatch.setattr(events, "SessionLog", lambda *args: keep(log(*args)))
+    return found
+
+
+def test_a_log_that_cannot_be_written_is_a_clear_error(project, tmp_path, opened, capsys):
+    write(tmp_path / "blocked", "a file, not a folder")
+    folder = (tmp_path / "blocked" / "logs").as_posix()
+    write(Path(os.environ["SAICODE_USER_CONFIG"]), f'[logging]\ndir = "{folder}"\n')
+    with pytest.raises(SystemExit) as stopped:
+        run_interactive(project, None)
+    assert stopped.value.code == 1 and "logging.dir" in capsys.readouterr().out
+    assert opened == []
+
+
+def test_everything_is_closed_if_the_session_does_not_start(project, tmp_path, opened, monkeypatch):
+    from saicode.core import agent
+
+    def broken(**kwargs):
+        raise RuntimeError("no session")
+
+    folder = (tmp_path / "logs").as_posix()
+    write(Path(os.environ["SAICODE_USER_CONFIG"]), f'[logging]\ndir = "{folder}"\n')
+    monkeypatch.setattr(agent, "Agent", broken)
+    with pytest.raises(RuntimeError):
+        run_interactive(project, None)
+    log, runner = opened
+    assert log._file.closed and runner.closed

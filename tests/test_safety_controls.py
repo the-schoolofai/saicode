@@ -188,7 +188,7 @@ def screen(monkeypatch):
         result = app.approver(tools.ApprovalRequest(kind, "title", detail, detail_format))
         return result, buffer.getvalue()
 
-    approve.buffer = buffer
+    approve.buffer = buffer  # type: ignore[attr-defined]
     return approve
 
 
