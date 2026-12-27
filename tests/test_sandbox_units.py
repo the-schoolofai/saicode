@@ -808,7 +808,7 @@ def test_windows_continues_with_a_warning(project, on_windows):
     policy = Policy(config, project, sandboxed=runner.isolated)
     ctx = tools.ToolContext(project, policy, runner, lambda req: asked.append(req) or "yes")
     outcome = tools.execute(ctx, "run_command", {"command": "echo started"})
-    assert outcome.status == "ok" and "started" in outcome.content
+    assert outcome.status == "ok" and "started" in outcome.output
     assert len(asked) == 1 and "No sandbox" in asked[0].note
 
 

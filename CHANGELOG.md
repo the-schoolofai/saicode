@@ -52,6 +52,8 @@ While the version is `0.x`, minor releases may contain breaking changes.
   links in a circle, output that is not text, brackets in folder names, and Ctrl-C or
   Ctrl-D during a wait or a question.
 - Short rate limits are retried 5 times and then reported. Before, retries never ended.
+- A session log that cannot be written is a clear error at the start, and a session that does not
+  start leaves no temporary folder behind.
 
 ### Security
 

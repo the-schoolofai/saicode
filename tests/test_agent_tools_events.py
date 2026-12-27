@@ -124,6 +124,7 @@ def test_unrecoverable_error_stops_turn(project):
 def test_session_log_omits_content_by_default(project, tmp_path):
     replies = [reply(calls=[("read_file", {"path": "app.py"})]), reply("ok")]
     agent, _events, _, _, log = make_agent(project, replies, log_dir=tmp_path / "logs")
+    assert log is not None
     agent.run_turn("read app")
     log.close()
     records = [json.loads(line) for line in log.path.read_text().splitlines()]
@@ -139,6 +140,7 @@ def test_session_log_can_include_content(project, tmp_path):
     agent, _, _, _, log = make_agent(
         project, replies, log_dir=tmp_path / "logs", include_content=True
     )
+    assert log is not None
     agent.run_turn("read app")
     log.close()
     assert "print('hi')" in log.path.read_text()
@@ -174,14 +176,12 @@ def test_tool_results_retry_on_the_switched_model(project):
         "m2": FakeChat([reply("done")]),
     }
 
-    class PerModelProvider:
-        name = "fake"
-
+    class PerModelProvider(FakeProvider):
         def start_chat(self, model, system, tools, history=None):
             return chats[model]
 
     agent, events, _, _, _ = make_agent(project, [])
-    agent.provider = PerModelProvider()
+    agent.provider = PerModelProvider([])
     agent.chat = agent._new_chat()
 
     def on_error(e):
