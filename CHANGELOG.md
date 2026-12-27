@@ -8,6 +8,22 @@ While the version is `0.x`, minor releases may contain breaking changes.
 
 ## [Unreleased]
 
+### Providers (roadmap phase A3)
+
+- New providers: Anthropic, OpenAI, xAI, Meta, Mistral AI, DeepSeek, NVIDIA, Qwen, GLM, MiniMax, Kimi,
+  OpenRouter, Ollama and any server with an OpenAI-compatible API. Gemini stays the default.
+- `--provider` chooses one for a session, `model.provider` for always. Each has its own first model.
+- `saicode providers` lists them. `saicode login` and `logout` take the name of a provider and
+  use the one in your settings without it.
+- `model.base_url` sets another address, for example of your own server.
+- A project config cannot choose the provider or its address. With providers where the model name
+  decides who gets the data, it cannot choose the model either.
+- `providers.allowed` contains all providers by default; it was only `gemini`. **Administrators:** set
+  it in the system policy to limit them. A policy with a model but no provider still means Gemini.
+- Commands no longer receive the API key variables of any provider, such as `OPENAI_API_KEY`, even if
+  `sandbox.pass_env` names them.
+- The welcome screen and the session log say who receives the code.
+
 ### Sandbox (roadmap phase A2)
 
 - Commands run in a sandbox of the operating system on macOS (`sandbox-exec`) and Linux

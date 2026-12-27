@@ -9,11 +9,11 @@ from __future__ import annotations
 
 import os
 
+from saicode.core.vendors import VENDORS
+
 SERVICE = "saicode"
 
-ENV_VARS = {
-    "gemini": ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
-}
+ENV_VARS = {name: list(vendor.env) for name, vendor in VENDORS.items()}
 
 
 def key_variables() -> set[str]:
@@ -32,7 +32,7 @@ def _keyring():
 
 def get_api_key(provider: str) -> tuple[str | None, str]:
     """Return (key, where it came from)."""
-    for var in ENV_VARS.get(provider, [f"{provider.upper()}_API_KEY"]):
+    for var in ENV_VARS.get(provider, []):
         value = os.environ.get(var)
         if value:
             return value, f"environment variable {var}"

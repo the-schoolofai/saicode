@@ -44,7 +44,7 @@ _RULES: list[tuple[re.Pattern[str], str]] = [
         re.compile(
             r"\b(?:sk-[\w-]{16,}|gh[pousr]_\w{16,}|github_pat_\w{16,}|glpat-[\w-]{16,}"
             r"|xox[abeprs]-[\w-]{10,}|(?:AKIA|ASIA)[A-Z0-9]{16}|AIza[\w-]{30,}"
-            r"|(?:npm|hf|pypi)[_-]\w{20,}|eyJ[\w-]{10,}\.[\w-]+(?:\.[\w-]*)?)"
+            r"|(?:npm|hf|pypi|gsk)[_-]\w{20,}|(?:xai|nvapi)-[\w-]{20,}|eyJ[\w-]{10,}\.[\w-]+(?:\.[\w-]*)?)"
         ),
         HIDDEN,
     ),

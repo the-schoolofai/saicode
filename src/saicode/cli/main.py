@@ -1,5 +1,5 @@
-"""Command line entry point: `saicode`, `saicode login`, `saicode logout`, `saicode config`,
-`saicode sandbox`."""
+"""Command line entry point: `saicode`, `saicode login`, `saicode logout`, `saicode providers`,
+`saicode config`, `saicode sandbox`."""
 
 from __future__ import annotations
 
@@ -29,10 +29,64 @@ def _fail(title: str, body: str) -> NoReturn:
     sys.exit(1)
 
 
+def _known_provider(name: str | None, workdir: Path) -> str:
+    """The provider the user typed, or the one in the settings."""
+    from saicode.core.config import ConfigError, load_config
+    from saicode.core.vendors import VENDORS
+
+    if name is None:
+        try:
+            name = str(load_config(workdir).get("model.provider"))
+        except ConfigError as e:
+            _fail("Configuration error", str(e))
+    if name not in VENDORS:
+        _fail("Unknown provider", f"There is no provider {name}.\n\nKnown: {', '.join(VENDORS)}")
+    return name
+
+
+def cmd_providers(workdir: Path) -> None:
+    from rich.table import Table
+
+    from saicode.core.config import ConfigError, load_config
+    from saicode.core.credentials import get_api_key
+    from saicode.core.vendors import VENDORS
+    from saicode.tui.app import ACCENT, MUTED, console
+
+    try:
+        config = load_config(workdir)
+    except ConfigError as e:
+        _fail("Configuration error", str(e))
+    table = Table(box=None, padding=(0, 2), header_style=MUTED)
+    for title in ("", "provider", "first model"):
+        table.add_column(title, no_wrap=True)
+    table.add_column("api key")
+    for vendor in VENDORS.values():
+        key, source = get_api_key(vendor.name)
+        if vendor.name not in config.get("providers.allowed", []):
+            state = "not allowed by your configuration"
+        elif key:
+            state = source
+        else:
+            state = "-" if vendor.needs_key else "not needed"
+        table.add_row(
+            "●" if vendor.name == config.get("model.provider") else "",
+            f"[{ACCENT}]{vendor.name}[/]",
+            vendor.model or "-",
+            state,
+        )
+    console.print(table)
+
+
 def cmd_login(provider: str) -> None:
-    from saicode.core.credentials import store_api_key
+    from saicode.core.credentials import ENV_VARS, store_api_key
+    from saicode.core.vendors import VENDORS
     from saicode.tui.app import OK, console
 
+    vendor = VENDORS[provider]
+    if not vendor.env:
+        _fail("No key needed", f"{vendor.label} works without an API key.")
+    if vendor.key_url:
+        console.print(f"Create a key at {vendor.key_url}", highlight=False)
     key = getpass.getpass(f"Paste your {provider} API key (input is hidden): ").strip()
     if not key:
         _fail("No key entered", "Nothing was saved.")
@@ -42,7 +96,7 @@ def cmd_login(provider: str) -> None:
         _fail(
             "Could not save the key",
             f"{e}\n\nYou can set it as an environment variable instead, for example in ~/.zshrc:\n"
-            f'  export GEMINI_API_KEY="..."',
+            f'  export {ENV_VARS[provider][0]}="..."',
         )
     console.print(f"[{OK}]Saved.[/] Your {provider} key is in the system keychain.")
 
@@ -117,17 +171,30 @@ def cmd_sandbox(workdir: Path, words: list[str]) -> None:
         runner.close()
 
 
-def run_interactive(workdir: Path, model_override: str | None) -> None:
-    from saicode.ai import MissingCredentials, ProviderNotAllowed, create_provider
+def run_interactive(
+    workdir: Path, model_override: str | None, provider_override: str | None = None
+) -> None:
+    from saicode.ai import (
+        MissingCredentials,
+        MissingSetting,
+        ProviderNotAllowed,
+        create_provider,
+    )
     from saicode.core.config import ConfigError, load_config
+    from saicode.core.credentials import ENV_VARS
     from saicode.core.events import EventBus, SessionLog
     from saicode.sandbox import create_runner
 
     try:
-        config = load_config(workdir)
+        config = load_config(workdir, provider_override)
     except ConfigError as e:
         _fail("Configuration error", str(e))
 
+    if provider_override and provider_override != config.get("model.provider"):
+        _fail(
+            "Provider is set by your organization",
+            f"Your organization's policy fixes the provider to {config.get('model.provider')}.",
+        )
     if model_override:
         if config.is_locked("model.name"):
             _fail(
@@ -141,9 +208,11 @@ def run_interactive(workdir: Path, model_override: str | None) -> None:
     except MissingCredentials as e:
         _fail(
             "API key missing",
-            f"No {e} API key was found.\n\nStore one securely with:\n  saicode login\n\n"
-            "or set an environment variable, for example GEMINI_API_KEY.",
+            f"No {e} API key was found.\n\nStore one securely with:\n  saicode login {e}\n\n"
+            f"or set the environment variable {ENV_VARS[str(e)][0]}.",
         )
+    except MissingSetting as e:
+        _fail("Setting missing", str(e))
     except ProviderNotAllowed as e:
         _fail("Provider not allowed", str(e))
 
@@ -179,6 +248,7 @@ def _run_session(
     log: SessionLog | None,
     workdir: Path,
 ) -> None:
+    from saicode.ai import endpoint
     from saicode.core.agent import Agent
     from saicode.core.credentials import get_api_key
     from saicode.core.events import session_metadata
@@ -209,6 +279,7 @@ def _run_session(
             [f"{layer.name}:{layer.path}" if layer.path else layer.name for layer in config.layers],
             config.get("identity.email", ""),
         ),
+        endpoint=endpoint(config) or None,
         sandbox=runner.name,
         sandbox_mode=config.get("sandbox.mode"),
         sandbox_warning=runner.warning or None,
@@ -233,12 +304,14 @@ def _run_session(
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="saicode", description="saicode - terminal coding agent")
     parser.add_argument("--version", action="version", version=f"saicode {__version__}")
+    parser.add_argument("--provider", help="provider for this session, see 'saicode providers'")
     parser.add_argument("--model", help="model to use for this session")
     sub = parser.add_subparsers(dest="command")
     p_login = sub.add_parser("login", help="store an API key in the system keychain")
-    p_login.add_argument("provider", nargs="?", default="gemini")
+    p_login.add_argument("name", nargs="?", metavar="provider")
     p_logout = sub.add_parser("logout", help="remove a stored API key")
-    p_logout.add_argument("provider", nargs="?", default="gemini")
+    p_logout.add_argument("name", nargs="?", metavar="provider")
+    sub.add_parser("providers", help="show the model providers and which have a key")
     sub.add_parser("config", help="show effective settings and where each comes from")
     p_sandbox = sub.add_parser("sandbox", help="check the sandbox, or run a command in it")
     p_sandbox.add_argument("words", nargs=argparse.REMAINDER, metavar="command")
@@ -251,15 +324,18 @@ def main(argv: list[str] | None = None) -> None:
 
     workdir = Path.cwd().resolve()
     if args.command == "login":
-        cmd_login(args.provider)
+        cmd_login(_known_provider(args.name or args.provider, workdir))
     elif args.command == "logout":
-        cmd_logout(args.provider)
+        cmd_logout(_known_provider(args.name or args.provider, workdir))
+    elif args.command == "providers":
+        cmd_providers(workdir)
     elif args.command == "config":
         cmd_config(workdir)
     elif args.command == "sandbox":
         cmd_sandbox(workdir, args.words[1:] if args.words[:1] == ["--"] else args.words)
     else:
-        run_interactive(workdir, args.model)
+        provider = _known_provider(args.provider, workdir) if args.provider else None
+        run_interactive(workdir, args.model, provider)
 
 
 if __name__ == "__main__":

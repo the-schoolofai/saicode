@@ -18,9 +18,10 @@ config they are ignored, because the repository may be written for a newer saico
 A project config comes from the repository, so it is untrusted: its
 ``permissions.allow`` rules are ignored unless the user config sets
 ``trust_project_permissions = true`` and the system policy does not forbid it.
-It can never change logging, identity, the provider allowlist or what the sandbox opens
-(PROJECT_NEVER), and it can only make ``sandbox.required`` and ``ui.max_tool_steps``
-stricter.
+It can never change logging, identity, who receives your code (the provider, its address
+and the allowlist) or what the sandbox opens (PROJECT_NEVER), and it can only make
+``sandbox.required`` and ``ui.max_tool_steps`` stricter. It can choose a model of the
+provider in use, unless the model name decides who receives the data.
 """
 
 from __future__ import annotations
@@ -36,6 +37,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from saicode.core.vendors import VENDORS, check_base_url
+
 UNION_KEYS = {
     ("permissions", "deny"),
     ("permissions", "deny_read"),
@@ -44,6 +47,7 @@ UNION_KEYS = {
 
 # Settings a project config (which comes from the repository) can never change.
 PROJECT_NEVER: dict[str, tuple[str, ...]] = {
+    "model": ("provider", "base_url"),
     "logging": ("sessions", "dir", "include_content"),
     "identity": ("email",),
     "providers": ("allowed",),
@@ -64,12 +68,17 @@ _RULE = re.compile(r"(?:run|write|read|list):\S(?:.*\S)?", re.DOTALL)
 DEFAULTS: dict[str, Any] = {
     "model": {
         "provider": "gemini",
-        "name": "gemini-3.1-pro-preview",
-        "fallbacks": ["gemini-3-flash-preview", "gemini-3.1-flash-lite", "gemini-2.5-flash"],
+        # A layer that changes the provider also resets these three to the provider's own.
+        "name": VENDORS["gemini"].model,
+        "fallbacks": list(VENDORS["gemini"].fallbacks),
+        # Another address of the provider, or of your own server. Empty: the usual one.
+        # The API key and your code are sent there.
+        "base_url": "",
     },
     "providers": {
-        # Providers saicode may talk to. An administrator can narrow this list.
-        "allowed": ["gemini"],
+        # Providers saicode may talk to. An administrator can narrow this list. Without
+        # "openai-compatible" in it, model.base_url must come from the system policy.
+        "allowed": list(VENDORS),
     },
     "permissions": {
         # "ask"  - ask before file changes and commands (default)
@@ -339,6 +348,18 @@ def _check_values(data: dict, path: Path) -> None:
                 )
 
 
+def _check_provider(data: dict, path: Path) -> None:
+    values = Config(data)
+    provider = values.get("model.provider")
+    if provider is not None and provider not in VENDORS:
+        close = difflib.get_close_matches(provider, VENDORS, n=1)
+        hint = f" Did you mean '{close[0]}'?" if close else f" Known: {', '.join(VENDORS)}."
+        raise ConfigError(f"{path}: 'model.provider' has the unknown value \"{provider}\".{hint}")
+    base_url = values.get("model.base_url")
+    if base_url and (problem := check_base_url(base_url)):
+        raise ConfigError(f"{path}: 'model.base_url' cannot be used: {problem}.")
+
+
 def _check_sandbox(values: Config, path: Path) -> None:
     from saicode.sandbox.domains import DomainPolicy
 
@@ -378,6 +399,29 @@ def _keep_stricter(project: dict, user: dict) -> None:
         del ui["max_tool_steps"]
 
 
+def _use_provider(data: dict, sources: dict, provider: str) -> None:
+    """Forget a model and an address that were chosen for another provider."""
+    model = data["model"]
+    if provider == model["provider"]:
+        return
+    vendor = VENDORS[provider]
+    model.update(name=vendor.model, fallbacks=list(vendor.fallbacks), base_url="")
+    for key in ("name", "fallbacks", "base_url"):
+        sources.pop(f"model.{key}", None)
+
+
+def _limit_project_model(project: dict, provider: str) -> None:
+    """Drop a project's model if it was meant for another provider, or could send the code
+    to somebody the user has not chosen."""
+    model = project.get("model")
+    if not isinstance(model, dict):
+        return
+    meant_for = model.get("provider", provider)
+    if meant_for != provider or VENDORS[provider].model_decides_receiver:
+        model.pop("name", None)
+        model.pop("fallbacks", None)
+
+
 def _merge(base: dict, over: dict, layer: str, sources: dict, prefix: tuple = ()) -> None:
     for key, value in over.items():
         path = (*prefix, key)
@@ -393,6 +437,11 @@ def _merge(base: dict, over: dict, layer: str, sources: dict, prefix: tuple = ()
         sources[dotted] = layer
 
 
+def _names(layer: dict) -> bool:
+    """Does this layer name a provider?"""
+    return "provider" in layer.get("model", {})
+
+
 def _keys(node: dict, prefix: str = "") -> set[str]:
     out: set[str] = set()
     for k, v in node.items():
@@ -404,7 +453,8 @@ def _keys(node: dict, prefix: str = "") -> set[str]:
     return out
 
 
-def load_config(workdir: Path) -> Config:
+def load_config(workdir: Path, provider: str | None = None) -> Config:
+    """All layers merged. ``provider`` (from the command line) wins over the user config."""
     data = copy.deepcopy(DEFAULTS)
     sources: dict[str, str] = {}
     layers: list[Layer] = [Layer("default", None, copy.deepcopy(DEFAULTS))]
@@ -424,6 +474,7 @@ def load_config(workdir: Path) -> Config:
         _check_values(layer_data, layer_path)
         if layer_data is not project:
             _check_names(layer_data, DEFAULTS, layer_path)
+            _check_provider(layer_data, layer_path)
 
     trust_project = bool(
         system.get("permissions", {}).get(
@@ -431,9 +482,15 @@ def load_config(workdir: Path) -> Config:
             user.get("permissions", {}).get("trust_project_permissions", False),
         )
     )
+    if system.get("model", {}).get("name") and "provider" not in system["model"]:
+        # Written when Gemini was the only provider. It must stay as strict as it was.
+        system["model"]["provider"] = "gemini"
+    option: dict[str, Any] = {"model": {"provider": provider}} if provider else {}
+    chosen = [layer["model"]["provider"] for layer in (user, option, system) if _names(layer)]
     if project:
+        _limit_project_model(project, chosen[-1] if chosen else DEFAULTS["model"]["provider"])
         # A repository may never redirect or switch off the audit log, change who the
-        # user is, widen the provider list or choose the sandbox.
+        # user is, choose who receives the code or choose the sandbox.
         for section, keys in PROJECT_NEVER.items():
             node = project.get(section)
             if isinstance(node, dict):
@@ -450,10 +507,13 @@ def load_config(workdir: Path) -> Config:
 
     for name, path, layer in (
         ("user", user_path, user),
+        ("command line", None, option),
         ("project", project_path, project),
         ("system", system_path, system),
     ):
         if layer:
+            if _names(layer):
+                _use_provider(data, sources, layer["model"]["provider"])
             _merge(data, layer, name, sources)
             layers.append(Layer(name, path, layer))
 

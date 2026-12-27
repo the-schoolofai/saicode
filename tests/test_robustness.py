@@ -88,7 +88,7 @@ def test_project_config_cannot_disable_or_redirect_logging(project):
     assert cfg.get("logging.dir") == "~/.saicode/sessions"
     assert cfg.get("logging.include_content") is False
     assert cfg.get("identity.email") == ""
-    assert cfg.get("providers.allowed") == ["gemini"]
+    assert "other" not in cfg.get("providers.allowed")
     assert cfg.get("permissions.allow") == []  # a repo cannot trust itself
 
 
