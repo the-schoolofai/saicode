@@ -28,7 +28,7 @@ docstring-parser==0.18.0
     # via anthropic
 google-auth==2.62.2
     # via google-genai
-google-genai==3.6.1
+google-genai==3.12.0
     # via saicode
 h11==0.16.0 ; sys_platform != 'emscripten'
     # via httpcore2
