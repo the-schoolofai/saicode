@@ -2,7 +2,7 @@
 #    uv export --no-dev --no-emit-project --no-hashes --frozen -o requirements.txt
 annotated-types==0.8.0
     # via pydantic
-anthropic==1.17.0
+anthropic==2.25.0
     # via saicode
 anyio==4.16.0
     # via
