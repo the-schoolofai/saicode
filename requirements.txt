@@ -26,7 +26,7 @@ distro==1.9.0
     # via google-genai
 docstring-parser==0.18.0
     # via anthropic
-google-auth==2.62.2
+google-auth==2.63.7
     # via google-genai
 google-genai==3.6.1
     # via saicode
